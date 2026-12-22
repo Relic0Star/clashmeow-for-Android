@@ -1,0 +1,8 @@
+Clash Meow Android 0.1.18-android.5
+Clash Meow — https://github.com/Relic0Star/clash-meow/releases/tag/v0.1.18
+Meow — https://github.com/meow-rs/meow-rs (see meow-LICENSE)
+Meow Android — https://github.com/meow-rs/meow-android (see LICENSE)
+Flag icons — see LICENSE.flag-icons.txt
+This product includes GeoLite2 data created by MaxMind, available from https://www.maxmind.com.
+https://github.com/Relic0Star/clashmeow-for-Android
+GeoLite terms: https://www.maxmind.com/en/geolite/eula | https://creativecommons.org/licenses/by-sa/4.0/

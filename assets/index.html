@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Clash Meow</title>
+    <link rel="stylesheet" href="mobile.css" />
+  </head>
+  <body>
+    <header>
+      <img src="icon.svg" width="34" height="34" alt="" />
+      <h1>Clash Meow</h1>
+    </header>
+    <main id="view"><div class="loading" role="status">正在读取本地配置…</div></main>
+    <nav>
+      <div id="tabs"></div>
+    </nav>
+    <button type="button" id="vpnFab" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path
+          class="play"
+          d="M7 4.6a1 1 0 0 1 1.5-.87l12 7.4a1 1 0 0 1 0 1.74l-12 7.4A1 1 0 0 1 7 19.4Z"
+        />
+        <rect class="stop" x="5" y="5" width="14" height="14" rx="2.6" />
+        <circle class="waiting" cx="12" cy="12" r="8.5" />
+      </svg>
+    </button>
+    <div id="sheet" hidden></div>
+    <div id="toast" role="status" hidden></div>
+    <script src="regions.js"></script>
+    <script src="i18n.js"></script>
+    <script src="mobile.js"></script>
+  </body>
+</html>
