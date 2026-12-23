@@ -168,7 +168,7 @@ public final class Main extends Activity {
             try{
                 String state=Tunnel.state;
                 JSONObject o=new JSONObject().put("state",state).put("error",Tunnel.error).put("restore",store.db.getString("restore","")).put("secure",Tunnel.secure).put("mode",Tunnel.mode);
-                if(state.equals("on"))o.put("up",nativeGetUploadTraffic()).put("down",nativeGetDownloadTraffic()).put("seconds",(SystemClock.elapsedRealtime()-Tunnel.since)/1000);
+                if(state.equals("on"))o.put("session",Tunnel.since).put("unified",Tunnel.unified).put("probeHost",Tunnel.probeHost).put("up",nativeGetUploadTraffic()).put("down",nativeGetDownloadTraffic()).put("seconds",(SystemClock.elapsedRealtime()-Tunnel.since)/1000);
                 return o.toString();
             }catch(Throwable t){return "{\"state\":\"off\"}";}
         }
@@ -225,12 +225,37 @@ public final class Main extends Activity {
             store.db.edit().putString("settings",prefs.put("mode",mode).toString()).apply();return null;
         }
         check(Tunnel.state.equals("on"),"请先连接 VPN");
-        if(op.matches("proxies|connections|rules"))return Tunnel.api("/"+op,"GET",null);
+        if(op.equals("proxies")){
+            // Only transfer the most recent measurement, not full probe histories
+            // and per-provider diagnostics, across the WebView bridge.
+            JSONObject proxies=Tunnel.api("/proxies","GET",null).getJSONObject("proxies");
+            JSONObject compact=new JSONObject();
+            for(Iterator<String> it=proxies.keys();it.hasNext();){
+                String key=it.next();
+                JSONObject p=proxies.optJSONObject(key);
+                if(p==null)continue;
+                JSONArray history=p.optJSONArray("history");
+                JSONObject last=history==null?null:history.optJSONObject(history.length()-1);
+                JSONObject item=new JSONObject().put("type",p.optString("type"));
+                if(p.has("all"))item.put("all",p.optJSONArray("all")).put("now",p.optString("now"));
+                if(last!=null)item.put("delay",last.optInt("delay"));
+                compact.put(key,item);
+            }
+            return new JSONObject().put("proxies",compact);
+        }
+        if(op.matches("connections|rules"))return Tunnel.api("/"+op,"GET",null);
         if(op.equals("logs"))return new JSONObject().put("text",nativeGetLogs());
         if(op.equals("close"))return Tunnel.api("/connections/"+Uri.encode(r.getString("id")),"DELETE",null);
         String name=r.getString("name");check(!name.matches("\\.{1,2}"),"无效节点名称");
-        if(op.equals("delay"))check(Tunnel.secure.isEmpty(),"保护模式下不允许测速");
-        if(op.equals("delay"))return Tunnel.api("/proxies/"+Uri.encode(name)+"/delay?timeout=6000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204","GET",null);
+        if(op.equals("delay")){
+            long session=r.getLong("session");
+            check(Tunnel.secure.isEmpty(),"保护模式下不允许测速");
+            check(session==Tunnel.since,"连接状态已改变");
+            int timeout=r.optBoolean("retry",false)?10000:6000;
+            JSONObject result=Tunnel.api("/proxies/"+Uri.encode(name)+"/delay?timeout="+timeout+"&expected=204&url="+Uri.encode("https://"+Tunnel.probeHost+"/generate_204"),"GET",null,timeout+3000);
+            check(session==Tunnel.since&&Tunnel.state.equals("on"),"连接状态已改变");
+            return result;
+        }
         if(op.equals("choose")){
             check(Tunnel.secure.isEmpty(),"本次保护已锁定节点");
             String group=r.getString("group");check(!group.matches("\\.{1,2}"),"无效策略组");

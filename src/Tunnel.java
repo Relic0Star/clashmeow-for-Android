@@ -15,6 +15,10 @@ import static io.github.relic0star.clashmeow.Config.*;
 public final class Tunnel extends VpnService {
     static volatile String state="off",error="",secure="",mode="rule",base="",token="";
     static volatile long since;
+    static volatile Boolean unified;
+    static volatile String probeHost="cp.cloudflare.com";
+    // Meow v0.32 starts the process with UNIFIED_DELAY=false.
+    private static Boolean installedDelayMode=Boolean.FALSE;
     static final ExecutorService serial=Executors.newSingleThreadExecutor();
     private ParcelFileDescriptor fd;
     static volatile Tunnel active;
@@ -94,10 +98,14 @@ public final class Tunnel extends VpnService {
         Store store=new Store(this);
         store.prepare();
         JSONObject p=store.settings();boolean guard=!secure.isEmpty();
-        String fingerprint=guard?store.fingerprint(secure):"";
+        // Verify the same snapshot we start. effective() can rewrite the node,
+        // so the fingerprint must be computed before building the runtime.
+        String profileId=store.id();
+        JSONObject profile=parse(store.source(profileId));
+        String fingerprint=guard?store.fingerprint(profileId,profile,secure):"";
         if(guard&&restoring)check(fingerprint.equals(store.db.getString("fingerprint","")),"节点配置已变化，请到安全页重新确认或取消恢复");
-        String yaml=store.runtime(p,secure);
-        startCore(store,p,store.id(),yaml,guard);
+        String yaml=store.runtime(profile,p,secure);
+        startCore(store,p,profileId,yaml,guard);
         if(cancelled)return;
         establishTunnel(store,p,guard,fingerprint);
     }
@@ -105,17 +113,24 @@ public final class Tunnel extends VpnService {
         String route=p.optString("route","all");
         boolean locked=guard||route.equals("game")||p.optJSONArray("chain")!=null&&p.getJSONArray("chain").length()>0;
         mode=locked?"rule":p.optString("mode","rule");
-        Store.write(new File(store.home,"config.yaml"),yaml);
-        String addr;
-        try(ServerSocket s=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){addr="127.0.0.1:"+s.getLocalPort();}
-        token=UUID.randomUUID().toString()+UUID.randomUUID().toString();
-        base="http://"+addr;
-        boolean ipv6=guard||p.optBoolean("ipv6",true);
-        check(nativeStartEngine(addr,token,mode,!guard&&p.optBoolean("builtin"),ipv6)==0,"内核启动失败，请检查节点、规则和 DNS");
-        check(token.equals(nativeApiSecret()),"本地控制器认证失败");
-        boolean ready=false;
-        for(int j=0;j<15&&!cancelled;j++)try{api("/version","GET",null);ready=true;break;}catch(Exception e){Thread.sleep(100);}
-        check(ready,"控制器无法连接");
+        // The bundled JNI startup does not install unified-delay. Its value
+        // lives in a process-wide atomic, set at a controller config commit.
+        // Only commit a local, empty profile before the real engine starts.
+        // Never reload the user's routes, providers or DNS via PUT.
+        boolean requested=p.optBoolean("unified",true);
+        if(!guard&&!Boolean.valueOf(requested).equals(installedDelayMode)){
+            configureDelay(store,requested);
+        }
+        check(!cancelled,"连接已取消");
+        probeHost=p.optBoolean("gstatic",false)?"www.gstatic.com":"cp.cloudflare.com";
+        launch(store,yaml,mode,!guard&&p.optBoolean("builtin"),guard||p.optBoolean("ipv6",true));
+        unified=null;
+        if(!guard){
+            try{
+                unified=api("/configs","GET",null).getBoolean("unified-delay");
+                installedDelayMode=unified;
+            }catch(Exception ignored){installedDelayMode=null;}
+        }
         if(!locked) {
             JSONObject saved=new JSONObject(store.db.getString("groups."+profile,"{}"));
             for(Iterator<String> it=saved.keys();it.hasNext();){
@@ -123,6 +138,41 @@ public final class Tunnel extends VpnService {
                 try {api("/proxies/"+Uri.encode(group),"PUT",new JSONObject().put("name",saved.getString(group)));}catch(Exception ignored){}
             }
         }
+    }
+    private void configureDelay(Store store,boolean requested){
+        if(nativeIsRunning())return;
+        try{
+            String config="mode: rule\nconnection-notes: false\nunified-delay: "+requested+"\nrules: ['MATCH,REJECT']\n";
+            launch(store,config,"rule",true,false);
+            if(api("/configs","GET",null).getBoolean("unified-delay")!=requested){
+                String encoded=android.util.Base64.encodeToString(config.getBytes("UTF-8"),android.util.Base64.NO_WRAP);
+                api("/configs","PUT",new JSONObject().put("payload",encoded));
+            }
+        }catch(Exception ignored){
+            // A missing controller feature must not prevent a VPN connection.
+        }finally{
+            nativeStopEngine();
+        }
+    }
+    private void launch(Store store,String yaml,String routeMode,boolean builtin,boolean ipv6)throws Exception{
+        Store.write(new File(store.home,"config.yaml"),yaml);
+        String addr;
+        try(ServerSocket s=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))){addr="127.0.0.1:"+s.getLocalPort();}
+        token=UUID.randomUUID().toString()+UUID.randomUUID().toString();
+        base="http://"+addr;
+        check(nativeStartEngine(addr,token,routeMode,builtin,ipv6)==0,"内核启动失败，请检查节点、规则和 DNS");
+        check(token.equals(nativeApiSecret()),"本地控制器认证失败");
+        boolean ready=false;
+        long deadline=SystemClock.elapsedRealtime()+1500;
+        for(int pause=8;!cancelled;pause=Math.min(100,pause*2)){
+            try{api("/version","GET",null);ready=true;break;}
+            catch(Exception e){
+                long remaining=deadline-SystemClock.elapsedRealtime();
+                if(remaining<=0)break;
+                Thread.sleep(Math.min(remaining,pause));
+            }
+        }
+        check(ready,"控制器无法连接");
     }
     private void establishTunnel(Store store,JSONObject p,boolean guard,String fingerprint)throws Exception {
         String route=p.optString("route","all");
@@ -158,9 +208,12 @@ public final class Tunnel extends VpnService {
         getSystemService(NotificationManager.class).notify(17,note(guard?"已连接 · 网络保护":"VPN 已连接"));
     }
     static JSONObject api(String path,String method,JSONObject body)throws Exception {
+        return api(path,method,body,9000);
+    }
+    static JSONObject api(String path,String method,JSONObject body,int readTimeout)throws Exception {
         HttpURLConnection h=(HttpURLConnection)new URL(base+path).openConnection(java.net.Proxy.NO_PROXY);
         try {
-            h.setInstanceFollowRedirects(false);h.setConnectTimeout(2200);h.setReadTimeout(9000);
+            h.setInstanceFollowRedirects(false);h.setConnectTimeout(2200);h.setReadTimeout(readTimeout);
             h.setRequestProperty("Authorization","Bearer "+token);
             h.setRequestMethod(method);
             if(body!=null) {
@@ -168,6 +221,8 @@ public final class Tunnel extends VpnService {
                 try(OutputStream out=h.getOutputStream()){out.write(body.toString().getBytes("UTF-8"));}
             }
             int status=h.getResponseCode();
+            if(status==504&&path.startsWith("/proxies/")&&path.contains("/delay?"))
+                return new JSONObject().put("delay",0);
             check(status>=200&&status<300,"内核请求失败 · "+status);
             String text=read(h.getInputStream());return text.isEmpty()?new JSONObject():new JSONObject(text);
         }finally{h.disconnect();}

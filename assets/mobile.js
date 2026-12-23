@@ -22,6 +22,16 @@ let hops = [],
   route = 'all',
   busy = 0;
 const extras = {
+  重测失败项: ['Retry failed', '失敗分を再測定', '重測失敗項'],
+  统一延迟: ['Unified delay', '統一遅延', '統一延遲'],
+  完整连接: ['Full connection', '接続全体', '完整連線'],
+  测速地址: ['Test endpoint', 'テスト先', '測速位址'],
+  手动测速: ['Manual test', '手動テスト', '手動測速'],
+  '复用同一条 HTTPS 连接测第二次响应。关闭后包含首次拨号和握手。': [
+    'Time the second response on the same HTTPS connection. Turn off to include dialing and handshakes.',
+    '同じ HTTPS 接続で 2 回目の応答を計測します。オフにすると接続とハンドシェイクを含みます。',
+    '沿用同一條 HTTPS 連線測第二次回應。關閉後包含首次撥號和交握。',
+  ],
   分流: ['Routing', '振り分け', '分流'],
   更多: ['More', 'その他', '更多'],
   节点: ['Nodes', 'ノード', '節點'],
@@ -323,6 +333,17 @@ Object.assign(extras, {
     '請輸入訂閱連結或 YAML',
   ],
 });
+Object.assign(extras, {
+  复测优选: ['Retest best', '再測定', '複測優選'],
+  三次中位数: ['Median of 3', '3 回の中央値', '三次中位數'],
+  切换至此节点: ['Switch', '切り替え', '切換至此節點'],
+  没有连续三次成功的节点: [
+    'No proxy passed all three tests.',
+    '3 回とも成功したノードがありません。',
+    '沒有連續三次成功的節點',
+  ],
+  复测中: ['Retesting', '再測定中', '複測中'],
+});
 const paths = {
   home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
   nodes: 'M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z',
@@ -391,6 +412,9 @@ let parent = 'home',
   rate = [0, 0],
   sheetOrigin;
 const isOn = () => state.state === 'on';
+const nodeRows = new Map();
+let shortlist = [],
+  recommendation = null;
 const subhead = (x) => `<h2 class="caption">${tr(x)}</h2>`;
 const search = (placeholder) =>
   `<label class="search">${icon('search')}${field('search', placeholder, 'search')}</label>`;
@@ -507,6 +531,9 @@ function chromeUI() {
 }
 function draw() {
   if (!data) return;
+  nodeRows.clear();
+  shortlist = [];
+  recommendation = null;
   epoch++;
   batch++;
   activeBatch = null;
@@ -588,7 +615,7 @@ async function homeNode(n) {
   if (!name) return;
   currentProxy = name;
   $('#nodeName').innerHTML = identify(name);
-  const v = delays.get(name) || p[name]?.history?.slice(-1)[0]?.delay;
+  const v = delays.get(name) ?? p[name]?.delay ?? p[name]?.history?.slice(-1)[0]?.delay;
   if (v > 0) $('#homeDelay').textContent = v + ' ms';
 }
 function sample() {
@@ -688,8 +715,20 @@ function importSheet() {
   );
 }
 function nodes() {
+  const measurement =
+    isOn() && !state.secure
+      ? small(
+          tr('手动测速') +
+            ' · ' +
+            (typeof state.unified === 'boolean'
+              ? tr(state.unified ? '统一延迟' : '完整连接') + ' · '
+              : '') +
+            esc(state.probeHost || 'www.gstatic.com')
+        )
+      : '';
   return `<div class="nodeBar"><div id="groups"></div>${search('按名称或地区搜索')}
- <div class="row"><small id="count">${tr('正在读取')}</small>${isOn() && !state.secure ? `<button data-do="test" class="small">${icon('speed')}${tr('批量测速')}</button>` : small(tr(state.secure ? '已锁定' : '连接后可测速和切换节点'))}</div></div><div id="list"></div>`;
+ ${measurement}
+ <div class="row"><small id="count">${tr('正在读取')}</small>${isOn() && !state.secure ? `<button data-do="test" class="small">${icon('speed')}${tr('批量测速')}</button>` : small(tr(state.secure ? '已锁定' : '连接后可测速和切换节点'))}</div><div id="suggest"></div></div><div id="list"></div>`;
 }
 function identify(name) {
   try {
@@ -727,7 +766,9 @@ async function loadNodes(n) {
   renderNodes();
 }
 const latency = (n) =>
-  delays.has(n) ? delays.get(n) : Number(cache[n]?.history?.slice(-1)[0]?.delay) || null;
+  delays.has(n)
+    ? delays.get(n)
+    : Number(cache[n]?.delay ?? cache[n]?.history?.slice(-1)[0]?.delay) || null;
 const quality = (v) => (v === null ? '' : v <= 0 ? 'bad' : v < 150 ? 'fast' : v < 350 ? 'fair' : 'slow');
 const latencyText = (v) => (v === null ? t('测速') : v === 0 ? t('超时') : v < 0 ? t('失败') : v + ' ms');
 function renderNodes() {
@@ -757,29 +798,125 @@ function renderNodes() {
     (!visible.length
       ? `<section class="empty">${tile(q ? 'search' : 'nodes')}<h2>${tr(q ? '没有匹配项' : '无可用节点')}</h2>${!q ? small(tr('添加后可选择代理节点')) + btn('profiles', '管理订阅', '', 'primary') : ''}</section>`
       : '');
+  nodeRows.clear();
+  for (const row of $('#list').querySelectorAll('.node')) {
+    nodeRows.set(row.firstElementChild.dataset.v, row);
+  }
   const test = $('[data-do="test"]');
   if (test) test.disabled = !visible.length && !activeBatch;
 }
-async function probe(name, n = epoch, session = batch) {
+async function chooseNode(name) {
+  const n = epoch,
+    key = group,
+    g = cache[key];
+  if (!g || !isOn() || state.secure || !g.all.includes(name)) return;
+  if (activeBatch && shortlist.length) stopBatch();
+  await rpc('choose', { group: key, name });
+  if (n !== epoch || cache[key] !== g) return;
+  const old = g.now;
+  g.now = name;
+  if (group !== key) return;
+  for (const value of [old, name]) {
+    const row = nodeRows.get(value);
+    if (!row) continue;
+    const picked = value === name;
+    row.classList.toggle('picked', picked);
+    row.firstElementChild.setAttribute('aria-pressed', String(picked));
+    const title = row.querySelector('.nodeTitle');
+    title.querySelector('svg')?.remove();
+    if (picked) title.insertAdjacentHTML('beforeend', icon('check'));
+  }
+  clearSuggestion();
+}
+function clearSuggestion() {
+  shortlist = [];
+  recommendation = null;
+  if ($('#suggest')) $('#suggest').replaceChildren();
+}
+function offerRetest(names) {
+  const g = cache[group];
+  if (!g || !isOn() || state.secure) return;
+  const failed = names.filter((name) => delays.get(name) <= 0).length;
+  if (failed) $('#suggest').innerHTML = btn('retryFailed', '重测失败项', '', 'small');
+  if (!/^(selector|select)$/i.test(g.type)) return;
+  // Never recommend a policy group, DIRECT, a reject rule or an unknown adapter.
+  shortlist = names
+    .filter(
+      (name) =>
+        delays.get(name) > 0 &&
+        cache[name] &&
+        nodeIndex.has(name) &&
+        !Array.isArray(cache[name]?.all) &&
+        !/^(direct|reject.*|pass|compatible|dns|blackhole)$/i.test(name) &&
+        !/^(direct|reject.*|pass|compatible|dns|blackhole)$/i.test(
+          cache[name]?.type || nodeIndex.get(name).type
+        )
+    )
+    .sort((a, b) => delays.get(a) - delays.get(b))
+    .slice(0, 3)
+    .map((name) => ({ name, samples: [delays.get(name)] }));
+  if (shortlist.length)
+    $('#suggest').insertAdjacentHTML(
+      'afterbegin',
+      btn('retest', '复测优选', '', failed ? 'small' : 'small wide')
+    );
+}
+async function retest() {
+  if (!shortlist.length || activeBatch || state.secure || !isOn()) return;
+  const id = ++batch,
+    n = epoch,
+    items = shortlist;
+  activeBatch = id;
+  const el = $('[data-do="test"]');
+  el.textContent = t('停止测速');
+  $('#suggest').textContent = t('复测中') + '…';
+  for (let pass = 0; pass < 2; pass++) {
+    await Promise.all(
+      items
+        .filter((item) => item.samples.every((v) => v > 0))
+        .map(async (item) => {
+          await probe(item.name, n, id);
+          if (id === batch) item.samples.push(delays.get(item.name));
+        })
+    );
+    if (id !== batch) return;
+  }
+  const valid = items.filter((item) => item.samples.length === 3 && item.samples.every((v) => v > 0));
+  for (const item of valid) item.median = item.samples.slice().sort((a, b) => a - b)[1];
+  const best = valid.sort((a, b) => a.median - b.median)[0];
+  stopBatch();
+  renderNodes();
+  if (!best) {
+    say('没有连续三次成功的节点');
+    return;
+  }
+  recommendation = best.name;
+  $('#suggest').innerHTML = `<div class="row"><div class="grow"><b>${esc(best.name)}</b>
+    ${small(tr('三次中位数') + ' · ' + best.median + ' ms')}</div>${
+      cache[group]?.now === best.name
+        ? small(tr('已选'))
+        : btn('useBest', '切换至此节点', '', 'small primary')
+    }</div>`;
+}
+async function probe(name, n = epoch, session = batch, retry = false) {
   let v;
   try {
-    const x = await rpc('delay', { name });
+    const x = await rpc('delay', { name, session: state.session, retry });
     v = x.delay > 0 ? Number(x.delay) : 0;
   } catch (_) {
     v = -1;
   }
   if (epoch !== n || session !== batch) return '';
   delays.set(name, v);
-  if (page === 'nodes')
-    for (const b of document.querySelectorAll('[data-do="delay"]'))
-      if (b.dataset.v === name) {
-        b.textContent = latencyText(v);
-        b.className = 'delay ' + quality(v);
-        break;
-      }
+  const b = nodeRows.get(name)?.querySelector('.delay');
+  if (b) {
+    b.textContent = latencyText(v);
+    b.className = 'delay ' + quality(v);
+  }
   return latencyText(v);
 }
 function stopBatch() {
+  clearSuggestion();
   batch++;
   activeBatch = null;
   const el = $('[data-do="test"]');
@@ -788,15 +925,19 @@ function stopBatch() {
     el.disabled = !visible.length;
   }
 }
-async function runBatch(el) {
+async function runBatch(el, failedOnly = false) {
   if (activeBatch) {
     stopBatch();
     renderNodes();
     return;
   }
+  const candidates = [...new Set(visible)];
+  const q = failedOnly ? candidates.filter((name) => delays.get(name) <= 0) : candidates;
+  if (!q.length || !isOn() || state.secure) return;
+  clearSuggestion();
   const id = ++batch,
     n = epoch,
-    q = [...visible];
+    filterAtStart = $('#search').value;
   let index = 0,
     finished = 0;
   activeBatch = id;
@@ -804,9 +945,9 @@ async function runBatch(el) {
   const progress = () => (el.textContent = t('停止测速') + '  ' + finished + '/' + q.length);
   progress();
   await Promise.all(
-    Array.from({ length: 5 }, async () => {
+    Array.from({ length: Math.min(q.length, failedOnly ? 2 : 5) }, async () => {
       while (index < q.length && batch === id && isOn()) {
-        await probe(q[index++], n, id);
+        await probe(q[index++], n, id, failedOnly);
         if (batch === id) {
           finished++;
           progress();
@@ -816,7 +957,8 @@ async function runBatch(el) {
   );
   if (batch === id) {
     stopBatch();
-    renderNodes();
+    if (sorted) renderNodes();
+    if ($('#search').value === filterAtStart) offerRetest(candidates);
   }
 }
 function appIcon(a) {
@@ -907,11 +1049,26 @@ function more() {
     `<section class="panel">${line('battery', 'battery', '后台运行', esc(data.brand), 'cyan')}${line('vpn', 'vpn', '系统 VPN 设置', '', 'purple')}
  <label class="line">${tile('lang')}<span class="grow">${tr('语言')}</span><select id="lang">${opts(Object.entries({ 'zh-CN': '简体中文', 'zh-TW': '繁體中文', en: 'English', ja: '日本語' }), locale)}</select></label></section>
  <section class="panel">${line('release', 'release', '访问发布页', 'GitHub', 'neutral')}</section>
- <small class="version">Clash Meow 0.1.18-android.5 · Meow ${esc(data.version)}<br>Android API ${esc(data.sdk)}</small>`
+ <small class="version">Clash Meow 0.1.18-android.8 · Meow ${esc(data.version)}<br>Android API ${esc(data.sdk)}</small>`
   );
 }
 function networkPage() {
   return (
+    card(
+      tick('unified', '统一延迟', prefs.unified !== false) +
+        small(tr('复用同一条 HTTPS 连接测第二次响应。关闭后包含首次拨号和握手。')) +
+        '<label class="row">' +
+        tr('测速地址') +
+        '<select id="probeHost">' +
+        opts(
+          [
+            ['cf', 'Cloudflare'],
+            ['gs', 'Google · Gstatic'],
+          ],
+          prefs.gstatic ? 'gs' : 'cf'
+        ) +
+        '</select></label>'
+    ) +
     card(
       tick('ipv6', 'IPv6', prefs.ipv6 !== false) +
         tick('builtin', '使用内置 DNS', prefs.builtin) +
@@ -1102,7 +1259,11 @@ document.addEventListener('input', (e) => {
   }
   if (e.target.id !== 'search') return;
   limit = 60;
-  if (page === 'nodes') renderNodes();
+  if (page === 'nodes') {
+    if (activeBatch) stopBatch();
+    else clearSuggestion();
+    renderNodes();
+  }
   if (page === 'apps') renderApps();
   if (page === 'chain') renderChain();
 });
@@ -1236,21 +1397,38 @@ document.addEventListener('click', async (e) => {
         break;
       case 'activate':
       case 'refresh':
-        apply(await rpc(op, { id: v }));
+        {
+          const updated = await rpc(op, { id: v });
+          state = JSON.parse(Meow.status());
+          apply(updated);
+        }
         say('已保存');
         break;
       case 'choose': {
-        const n = epoch;
-        await rpc(op, { group, name: v });
-        if (n === epoch) await loadNodes(n);
+        await chooseNode(v);
         break;
       }
+      case 'retest':
+        await retest();
+        break;
+      case 'retryFailed':
+        await runBatch($('[data-do="test"]'), true);
+        break;
+      case 'useBest':
+        if (recommendation) await chooseNode(recommendation);
+        break;
       case 'noop':
         say(state.state === 'on' ? '此策略组由内核管理' : '连接后可选择节点并测速');
         break;
       case 'delay':
+        if (activeBatch) {
+          say('测速中');
+          break;
+        }
+        clearSuggestion();
         a.textContent = '…';
         await probe(v);
+        if (a.isConnected && a.textContent === '…') a.textContent = latencyText(latency(v));
         break;
       case 'test':
         await runBatch(a);
@@ -1340,7 +1518,13 @@ document.addEventListener('click', async (e) => {
         break;
       }
       case 'network':
-        await save({ ipv6: $('#ipv6').checked, builtin: $('#builtin').checked, mtu: +$('#mtu').value });
+        await save({
+          unified: $('#unified').checked,
+          gstatic: $('#probeHost').value === 'gs',
+          ipv6: $('#ipv6').checked,
+          builtin: $('#builtin').checked,
+          mtu: +$('#mtu').value,
+        });
         break;
       case 'close':
         await rpc('close', { id: v });
@@ -1366,18 +1550,28 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#sheet').hidden) closeSheet();
 });
+let statusTimer;
 function refreshStatus() {
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(refreshStatus, 1000);
   if (!data || document.hidden) return;
-  const last = state.state;
+  const last = state.state,
+    previousSession = state.session;
   try {
     state = JSON.parse(Meow.status());
   } catch (_) {
     return;
   }
+  if (['starting', 'stopping'].includes(state.state)) {
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(refreshStatus, 125);
+  }
+  const restarted = isOn() && last === 'on' && previousSession !== state.session;
+  if (restarted) lastSample = null;
   sample();
-  if (state.state !== last) {
+  if (state.state !== last || restarted) {
     if (state.error) say(state.error);
-    if (!isOn()) {
+    if (!isOn() || restarted) {
       currentProxy = '';
       cache = {};
       group = '';
@@ -1389,6 +1583,6 @@ function refreshStatus() {
   } else live();
   if (isOn() && (page === 'connections' || page === 'logs')) loadTool(epoch).catch(() => {});
 }
-setInterval(refreshStatus, 1000);
+statusTimer = setTimeout(refreshStatus, 1000);
 document.addEventListener('visibilitychange', refreshStatus);
 reloadData();

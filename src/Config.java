@@ -68,6 +68,10 @@ final class Config {
         JSONArray a=o.optJSONArray("proxies");return a==null?new JSONArray():a;
     }
     static JSONObject effective(JSONObject o,JSONObject prefs,String secure)throws Exception {
+        // Mobile reads /connections, never the per-flow trace endpoint.
+        // Preserve profiles that explicitly request diagnostic recording.
+        if(!o.has("connection-notes"))o.put("connection-notes",false);
+        o.put("unified-delay",prefs.optBoolean("unified",true));
         o.remove("_meow_skipped"); JSONArray all=nodes(o);
         LinkedHashMap<String,JSONObject> byName=new LinkedHashMap<>();
         for(int i=0;i<all.length();i++) {
@@ -90,7 +94,7 @@ final class Config {
             rules.put("MATCH,MEOW-SECURE").put("MATCH,REJECT");
             String address=prefs.optString("dns","223.5.5.5"); Resolver.pin(p,address); JSONArray doh=new JSONArray().put(Resolver.url(address));
             JSONObject dns=new JSONObject().put("enable",true).put("nameserver",doh).put("default-nameserver",doh).put("proxy-server-nameserver",doh).put("fallback",new JSONArray()).put("use-hosts",false).put("use-system-hosts",false);
-            return new JSONObject().put("mode","rule").put("dns",dns).put("log-level","warning").put("proxies",new JSONArray().put(p.put("name","MEOW-SECURE"))).put("rules",rules);
+            return new JSONObject().put("mode","rule").put("connection-notes",false).put("dns",dns).put("log-level","warning").put("proxies",new JSONArray().put(p.put("name","MEOW-SECURE"))).put("rules",rules);
         }
         if(chain) {
             check(hops.length()>=2,"请至少选择两个不同的节点");

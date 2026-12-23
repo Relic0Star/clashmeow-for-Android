@@ -48,17 +48,17 @@ final class Store {
     String source(String key)throws Exception {
         return key.equals("direct")?read(c.getAssets().open("config.yaml")):read(new AtomicFile(file(key)).openRead());
     }
-    String runtime(JSONObject prefs,String secure)throws Exception {
-        JSONObject o=effective(parse(source(id())),prefs,secure);
+    String runtime(JSONObject profile,JSONObject prefs,String secure)throws Exception {
+        JSONObject o=effective(profile,prefs,secure);
         if(prefs.optString("route").equals("game"))check(android.os.Build.VERSION.SDK_INT>=29,"游戏 SOCKS5 需要 Android 10 或更高版本");
         return o.toString();
     }
-    String fingerprint(String node)throws Exception {
-        JSONArray ns=nodes(parse(source(id())));
+    String fingerprint(String profileId,JSONObject profile,String node)throws Exception {
+        JSONArray ns=nodes(profile);
         for(int j=0;j<ns.length();j++){
             JSONObject p=ns.getJSONObject(j);
             if(node.equals(p.getString("name"))&&eligible(p)){
-                byte[] sum=java.security.MessageDigest.getInstance("SHA-256").digest((id()+"\n"+p).getBytes("UTF-8"));
+                byte[] sum=java.security.MessageDigest.getInstance("SHA-256").digest((profileId+"\n"+p).getBytes("UTF-8"));
                 return android.util.Base64.encodeToString(sum,android.util.Base64.NO_WRAP);
             }
         }
@@ -140,7 +140,7 @@ final class Store {
             if(!route.equals("all")&&!route.equals("only")&&!route.equals("bypass"))check(android.os.Build.VERSION.SDK_INT>=29,"游戏分流需要 Android 10");
             for(String s:next.optString("deny").split("\n"))if(!s.trim().isEmpty())deny(s.trim());
             Resolver.url(next.optString("dns","223.5.5.5"));
-            validate(runtime(next,""));
+            validate(runtime(parse(source(id())),next,""));
             check(edit.putString("settings",next.toString()).commit(),"保存失败");return;
         }
         if(action.equals("activate")) {

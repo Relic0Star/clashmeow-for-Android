@@ -63,6 +63,9 @@ function fixture() {
     prefs: { route: 'bypass', apps: ['org.example.music'], mode: 'rule', ipv6: true },
   };
   const status = {
+    session: 100,
+    unified: true,
+    probeHost: 'cp.cloudflare.com',
     state: 'on',
     up: 28.4 * mib,
     down: 586 * mib,
@@ -93,9 +96,7 @@ function fixture() {
             proxies: {
               节点选择: group,
               GLOBAL: group,
-              ...Object.fromEntries(
-                nodes.map((p, i) => [p.name, { ...p, history: [{ delay: delays[i] }] }])
-              ),
+              ...Object.fromEntries(nodes.map((p, i) => [p.name, { type: p.type, delay: delays[i] }])),
             },
           };
           break;
@@ -103,7 +104,11 @@ function fixture() {
           group.now = r.name;
           break;
         case 'delay':
-          res = { delay: delays[names.indexOf(r.name)] || 130 };
+          if (r.session !== status.session) throw Error('stale test session');
+          window.fixture.lastRetry = r.retry;
+          res = {
+            delay: window.fixture.samples?.[r.name]?.shift() ?? (delays[names.indexOf(r.name)] || 130),
+          };
           break;
         case 'connections':
           res = {
@@ -163,6 +168,8 @@ function fixture() {
           status.up = status.down = status.seconds = 0;
           break;
         case 'start':
+          status.unified = info.prefs.unified !== false;
+          status.probeHost = info.prefs.gstatic ? 'www.gstatic.com' : 'cp.cloudflare.com';
           status.state = 'on';
           status.secure = r.secure || '';
           break;
@@ -254,6 +261,7 @@ function fixture() {
     await page.waitForSelector('.node');
     await shot('nodes');
     await check('nodes');
+    assert.match(await page.locator('.nodeBar').innerText(), /统一延迟 · cp\.cloudflare\.com/);
     await op('sort');
     await op('layout');
     await page.waitForSelector('.nodes.list');
@@ -268,6 +276,73 @@ function fixture() {
     assert(await page.evaluate(() => fixture.ops.filter((x) => x === 'delay').length < 14));
     await op('test');
     await page.waitForFunction(() => activeBatch === null);
+    const before = await page.evaluate(() => fixture.group.now);
+    await op('retest');
+    await page.waitForSelector('[data-do="useBest"]');
+    assert.equal(await page.evaluate(() => fixture.group.now), before);
+    assert.match(await page.locator('#suggest').innerText(), /38 ms/);
+    await shot('fastest');
+    await op('useBest');
+    await page.waitForFunction(() => fixture.group.now === fixture.info.nodes[0].name);
+    assert.equal(await page.locator('.node.picked').count(), 1);
+    await op('test');
+    await page.waitForSelector('[data-do="retest"]');
+    await op('retest');
+    await op('test');
+    await page.waitForTimeout(260);
+    assert.equal(await page.locator('#suggest').innerText(), '');
+    await page.evaluate(() => {
+      const nodes = fixture.info.nodes;
+      fixture.samples = {
+        [nodes[0].name]: [38, 0],
+        [nodes[7].name]: [56, 320, 58],
+        [nodes[12].name]: [59, 61, 60],
+      };
+    });
+    await op('test');
+    await page.waitForSelector('[data-do="retest"]');
+    await op('retest');
+    await page.waitForSelector('[data-do="useBest"]');
+    assert.match(await page.locator('#suggest').innerText(), /台湾[\s\S]*58 ms/);
+    assert(await page.evaluate(() => fixture.group.now === fixture.info.nodes[0].name));
+    // Reconnect entirely between polls. Old measurements must not return.
+    await page.evaluate(() => {
+      document.querySelector('[data-do="test"]').click();
+      fixture.status.session++;
+      refreshStatus();
+    });
+    await page.waitForTimeout(220);
+    assert(await page.evaluate(() => delays.size === 0 && activeBatch === null && !recommendation));
+    await page.waitForSelector('.node.picked');
+    await page.evaluate(() => {
+      document.querySelector('[data-do="test"]').click();
+      const filter = document.querySelector('#search');
+      filter.value = '日本';
+      filter.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForTimeout(220);
+    assert(await page.evaluate(() => delays.size === 0 && activeBatch === null && visible.length === 2));
+    await page.fill('#search', '');
+    await page.evaluate(() => {
+      fixture.samples = { [fixture.info.nodes[0].name]: [0] };
+    });
+    await click('.delay');
+    await page.waitForFunction(() => delays.get(fixture.info.nodes[0].name) === 0);
+    assert.equal(await page.locator('.delay').first().innerText(), '超时');
+    await page.evaluate(() => {
+      fixture.samples = { [fixture.info.nodes[0].name]: [0, 43] };
+    });
+    await op('test');
+    await page.waitForSelector('[data-do="retryFailed"]');
+    const testsBeforeRetry = await page.evaluate(() => fixture.ops.filter((x) => x === 'delay').length);
+    await op('retryFailed');
+    await page.waitForFunction(() => !activeBatch && delays.get(fixture.info.nodes[0].name) === 43);
+    assert.equal(
+      await page.evaluate(() => fixture.ops.filter((x) => x === 'delay').length),
+      testsBeforeRetry + 1
+    );
+    assert.equal(await page.locator('[data-do="retryFailed"]').count(), 0);
+    assert(await page.evaluate(() => fixture.lastRetry));
     await op('layout');
     await tab('profiles');
     await shot('profiles');
@@ -308,6 +383,15 @@ function fixture() {
     await click('.power');
     await page.waitForSelector('#vpnFab[data-do="start"]');
     await shot('start');
+    await tab('more');
+    await op('networkPage');
+    assert(await page.isChecked('#unified'));
+    assert.equal(await page.inputValue('#probeHost'), 'cf');
+    await shot('network-delay');
+    await click('#unified');
+    await page.selectOption('#probeHost', 'gs');
+    await op('network');
+    await page.waitForFunction(() => fixture.info.prefs.unified === false && fixture.info.prefs.gstatic);
     await tab('profiles');
     await page.evaluate(() => {
       const fab = document.getElementById('vpnFab');
@@ -316,6 +400,10 @@ function fixture() {
     });
     await page.waitForSelector('#vpnFab[data-do="stop"]');
     assert.equal(await page.evaluate(() => fixture.ops.filter((x) => x === 'start').length), 1);
+    await tab('nodes');
+    await page.waitForSelector('.node.picked');
+    assert.match(await page.locator('.nodeBar').innerText(), /完整连接 · www\.gstatic\.com/);
+    await tab('profiles');
     await page.evaluate(() => {
       fixture.status.state = 'stopping';
       refreshStatus();

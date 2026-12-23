@@ -799,6 +799,7 @@ input[type='checkbox'] {
   transform: translateX(19px);
 }
 .line select,
+.row #probeHost,
 .row #mtu {
   width: auto;
   max-width: 54%;
@@ -892,6 +893,28 @@ input[type='checkbox'] {
 }
 .nodeBar {
   margin-bottom: 10px;
+}
+#suggest:not(:empty) {
+  margin-top: 10px;
+  color: var(--blue);
+  font-size: 14px;
+}
+#suggest:has(> [data-do='retryFailed']) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#suggest > button {
+  flex: 1 1 auto;
+}
+#suggest > .row {
+  background: var(--paper);
+  padding: 12px;
+  border-radius: 16px;
+  flex-wrap: wrap;
+}
+#suggest > .row .grow {
+  min-width: 105px;
 }
 .groupSelect,
 .search {
