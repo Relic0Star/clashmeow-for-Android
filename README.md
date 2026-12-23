@@ -19,13 +19,23 @@
 
 在可手选的代理组里完成「批量测速」后，点「复测优选」。应用从当前筛选结果中选出最多三个最快的订阅节点，各追加两次测试。只推荐连续三次成功且延迟中位数最低的节点，确认后才会切换。节点卡片显示最近一次结果。
 
+## 订阅兼容性
+
+HTTPS 订阅、文件、粘贴内容和刷新共用导入逻辑。原有 Clash YAML 继续使用内核解析。升级后需刷新旧订阅或重新导入本地文件，才能补上旧版跳过的节点。
+
+- sing-box JSON 仅转换 `outbounds` 中支持的节点，生成手动选择组。不会沿用原文件的规则、DNS、入站、选择组及自动测速策略。支持常用的 VLESS、VMess AEAD、Trojan、Shadowsocks、Hysteria 2、AnyTLS、SOCKS5 和 HTTP(S) 配置。带有无法映射的证书、前置代理或传输选项时会跳过对应节点。订阅卡片显示跳过数量。
+- VLESS 分享链接新增 XHTTP 和 SplitHTTP 的 `stream-one` 模式。显式 `auto` 仅接受不分离下行的 REALITY 配置。暂不支持 `packet-up`、`stream-up` 和额外下载配置。VLESS 可识别 `websocket`、`http2`、`http-upgrade` 别名，Trojan 可识别 `websocket`。
+- VMess 和 Trojan 支持标准 gRPC Gun 传输，可从 Clash YAML、分享链接和兼容的 sing-box JSON 导入。仅支持服务名选项，不支持 multi 模式。使用 TLS 且显式设置 ALPN 时，请把 `h2` 放在第一位。
+- Android 内核新增 WireGuard、TrustTunnel（HTTP/2 和 HTTP/3）和 MASQUE 出站支持。三者使用 Clash YAML 配置，未添加对应的分享链接和 sing-box 转换。MASQUE 仅支持 Cloudflare WARP 的 QUIC `cf-connect-ip`。网络保护与链式代理仍按各自的条件筛选节点。
+- 暂不支持 TUIC、SSR 和 Hysteria 1。Hysteria 2 使用内核的 BBRv2，上传带宽字段不会启用 Brutal。
+
 ## 连接与分流
 
 批量测速最多同时测试 5 个节点，每个限时 6 秒。点「重测失败项」只重试本轮失败或超时的节点，保持原测速地址，最多同时测试 2 个节点，每个限时 10 秒。成功结果会保留。更改搜索条件、切换组或重连会停止排队，已发出的请求可能继续运行至超时。
 
 「更多 → 网络设置」默认开启「统一延迟」，手动测速使用 Cloudflare 的 HTTPS 204 地址。内核复用同一条连接，计量第二次请求的响应时间。若第二次请求传输失败，内核可回退到第一次的完整耗时。关闭开关并选择 Google Gstatic 可对照旧版的完整连接耗时。两种方式都要求返回 204。测速方式会影响读数和自动选择组的排序，不会缩短线路本身的往返时间。
 
-断开 VPN 后保存设置并重新连接。节点页显示内核确认的模式。当前预编译 Android 内核没有在启动时应用统一延迟，因此首次启用或变更模式时，应用在建立 VPN 前用临时的本地空配置初始化内核开关，随后再启动实际配置。若内核无法确认模式，页面只显示测试地址。保护模式仍禁用测速。
+断开 VPN 后保存设置并重新连接。内核启动时直接应用统一延迟和 TCP 并发连接设置，首次启用或更改测速方式时只启动一次。节点页显示内核确认的模式。若无法确认，页面只显示测试地址。保护模式仍禁用测速。加载订阅详情时，内核会一次返回所有节点的保护模式兼容状态，避免按节点重复调用 JNI。
 
 - **概览** 显示本次流量、实时网速、当前配置和节点。可切换规则、全局或直连模式。点流量区域可查看连接详情。
 - **应用分流** 支持全部应用、仅选中、绕过和游戏分流。游戏分流需要 Android 10 以上和支持 UDP 的本机 SOCKS5 服务。
@@ -34,7 +44,7 @@
 
 ## 版本与安装
 
-当前版本为 `0.1.18-android.8`，包名 `io.github.relic0star.clashmeow`，versionCode 1018008。最低 API 24，目标 API 36。包含 arm64-v8a、armeabi-v7a、x86_64 三种架构。此 APK 使用与 android.6 相同的测试签名。签名不同的安装包无法直接覆盖，请先备份配置。
+当前版本为 `0.1.18-android.10`，包名 `io.github.relic0star.clashmeow`，versionCode 1018010。最低 API 24，目标 API 36。包含 arm64-v8a、armeabi-v7a、x86_64 三种架构。此 APK 使用与 android.9 相同的测试签名。签名不同的安装包无法直接覆盖，请先备份配置。
 
 ## 贡献者
 
@@ -42,6 +52,17 @@
 
 
 ## 界面测试
+
+导入回归样例在 `test/ImportCompatTest.java`。使用 JDK 和 Android org.json 兼容库编译该文件及 `src/ImportCompat.java`，加 `-ea` 运行 `io.github.relic0star.clashmeow.ImportCompatTest`，首个参数为输出文件路径。原生源码的 `base/crates/meow-config/tests/fixtures/android-import.json` 保存该测试输出的合成配置。在 `base` 下运行以下命令检查配置解析和本机回环传输。测试不包含公网节点握手。
+
+```bash
+cargo test -p meow-config --features anytls,wireguard,masque,trusttunnel-h3 --lib proxy_parser::tests::
+cargo test -p meow-config --features anytls,wireguard,masque,trusttunnel-h3 --test android_import
+cargo test -p meow-transport --features grpc --test grpc_test
+cargo test -p meow-proxy --features anytls,wireguard,masque,trusttunnel-h3,trojan --test wireguard_integration --test trusttunnel_integration --test trojan_integration
+```
+
+在 Windows 上用 `pwsh -File .\test\native-import.ps1` 直接测试归档里的 Rust 导入模块。脚本仅替换依赖运行中 VPN 的双跳预览函数，覆盖分享链接、混合列表和 1,200 个节点的批量判断。计时包含配置解析和 JSON 转换，不包含 JNI、界面渲染和网络请求。
 
 可用 Node.js 20 以上版本运行 `node test/delay-core.cjs <Meow可执行文件路径>`。脚本在独立临时目录启动 Meow 0.32.0，用回环 HTTP 服务验证完整请求、同连接复测和关闭开关后的结果。此测试不包含 Android JNI、实际节点或公网 TLS 握手。
 
@@ -62,7 +83,16 @@ adb install -r .\build\Clash-Meow.apk
 
 ## 重编译原生内核
 
-一般修改 Java 或页面时可直接使用 lib 内的预编译库。修改内核时在 Linux x86_64 或 WSL 的 Linux 文件系统中构建，路径避免空格。准备 Rust 和 rustup、Android NDK r27d、C/C++ 构建工具、libclang、CMake、Perl、Make 及可用的 crates.io 网络或缓存。若 bindgen 找不到 libclang，设置 LIBCLANG_PATH。
+一般修改 Java 或页面时可直接使用 lib 内的预编译库。请保持三套库与本版 Java 接口一致。准备 Rust 和 rustup、Android NDK r27d、C/C++ 构建工具、libclang、CMake、Perl 及可用的 crates.io 网络或缓存。使用不带空格的短路径。若 bindgen 找不到 libclang，设置 LIBCLANG_PATH。
+
+Windows 使用 PowerShell 7 和 Visual Studio C++ 构建工具，将 Ninja、Perl、LLVM 和 CMake 加入 PATH。设置 ANDROID_NDK_HOME 后执行以下命令。默认解压到 build/native-win 下按归档哈希命名的子目录。已有完整源码目录时可传入 `-SourceDir`，目录中应包含 base 和 ffi。脚本成功后会更新 lib，再执行 build.ps1 生成 APK。
+
+```powershell
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+pwsh -File .\build-native.ps1
+```
+
+Linux x86_64 或 WSL 需安装 Make，并在 Linux 文件系统内构建。
 
 ```bash
 export ANDROID_NDK_HOME="$HOME/android-ndk-r27d"
@@ -72,7 +102,7 @@ bash build-native.sh
 bash build-native.sh aarch64-linux-android
 ```
 
-脚本首次解压 native-source.tar.gz 至 build/android-native。base 为工作区源码，ffi 为 JNI 源码与 Cargo.lock。后续使用解压后的源码，日志位于 build/android-native 下各 ABI 的 log 文件。修改内核后同步 lib 目录至 Windows，再执行 build.ps1。更新原生源码归档时仅纳入 base、ffi/src、ffi/build.rs、ffi/Cargo.toml 和 ffi/Cargo.lock，排除 target、缓存和密钥。
+Linux 脚本将 native-source.tar.gz 解压至 build/android-native 下按归档哈希命名的子目录。base 为工作区源码，ffi 为 JNI 源码与 Cargo.lock。后续复用相同归档的解压目录，日志按 ABI 保存在该目录下。修改内核后同步 lib 目录至 Windows，再执行 build.ps1。更新原生源码归档时仅纳入 base、ffi/src、ffi/build.rs、ffi/Cargo.toml 和 ffi/Cargo.lock，排除 target、缓存和密钥。
 
 ## 代码入口
 

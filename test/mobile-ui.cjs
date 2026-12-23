@@ -347,6 +347,7 @@ function fixture() {
     await tab('profiles');
     await shot('profiles');
     await op('import');
+    assert.match(await page.locator('#sheet').innerText(), /sing-box/);
     assert(!(await page.isVisible('#vpnFab')));
     await shot('import');
     await click('[data-do="source"][data-v="yaml"]');

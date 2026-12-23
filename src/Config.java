@@ -23,10 +23,18 @@ final class Config {
         }
     }
     static JSONObject parse(String yaml)throws Exception {
+        return parse(yaml,null);
+    }
+    static JSONObject parse(String yaml,JSONArray flags)throws Exception {
         check(yaml.length()<=8388608,"配置过大");
-        String result=MeowCore.nativeConvert(yaml,0);
+        String result=MeowCore.nativeConvert(yaml,flags==null?0:4);
         check(result!=null&&!result.isEmpty(),"配置无效，请检查 YAML 或分享链接格式");
         JSONObject doc=new JSONObject(result),o=doc.getJSONObject("profile");
+        if(flags!=null){
+            JSONArray eligibility=doc.getJSONArray("eligible");
+            check(eligibility.length()==nodes(o).length(),"节点状态不完整");
+            for(int i=0;i<eligibility.length();i++)flags.put(eligibility.getBoolean(i));
+        }
         if(doc.optInt("skipped")>0)o.put("_meow_skipped",doc.getInt("skipped"));
         check(o.has("proxies")||o.has("proxy-providers")||o.has("rules"),"未找到节点、提供器或规则");
         for(String k:Arrays.asList("secret","external-controller","external-controller-tls","external-controller-unix","external-controller-pipe","external-ui","external-ui-url","external-controller-cors","listeners","tunnels","tun","allow-lan","bind-address","subscriptions","port","mixed-port","socks-port","tproxy-port","redir-port","authentication"))o.remove(k);

@@ -17,8 +17,6 @@ public final class Tunnel extends VpnService {
     static volatile long since;
     static volatile Boolean unified;
     static volatile String probeHost="cp.cloudflare.com";
-    // Meow v0.32 starts the process with UNIFIED_DELAY=false.
-    private static Boolean installedDelayMode=Boolean.FALSE;
     static final ExecutorService serial=Executors.newSingleThreadExecutor();
     private ParcelFileDescriptor fd;
     static volatile Tunnel active;
@@ -113,14 +111,6 @@ public final class Tunnel extends VpnService {
         String route=p.optString("route","all");
         boolean locked=guard||route.equals("game")||p.optJSONArray("chain")!=null&&p.getJSONArray("chain").length()>0;
         mode=locked?"rule":p.optString("mode","rule");
-        // The bundled JNI startup does not install unified-delay. Its value
-        // lives in a process-wide atomic, set at a controller config commit.
-        // Only commit a local, empty profile before the real engine starts.
-        // Never reload the user's routes, providers or DNS via PUT.
-        boolean requested=p.optBoolean("unified",true);
-        if(!guard&&!Boolean.valueOf(requested).equals(installedDelayMode)){
-            configureDelay(store,requested);
-        }
         check(!cancelled,"连接已取消");
         probeHost=p.optBoolean("gstatic",false)?"www.gstatic.com":"cp.cloudflare.com";
         launch(store,yaml,mode,!guard&&p.optBoolean("builtin"),guard||p.optBoolean("ipv6",true));
@@ -128,8 +118,7 @@ public final class Tunnel extends VpnService {
         if(!guard){
             try{
                 unified=api("/configs","GET",null).getBoolean("unified-delay");
-                installedDelayMode=unified;
-            }catch(Exception ignored){installedDelayMode=null;}
+            }catch(Exception ignored){unified=null;}
         }
         if(!locked) {
             JSONObject saved=new JSONObject(store.db.getString("groups."+profile,"{}"));
@@ -137,21 +126,6 @@ public final class Tunnel extends VpnService {
                 String group=it.next();
                 try {api("/proxies/"+Uri.encode(group),"PUT",new JSONObject().put("name",saved.getString(group)));}catch(Exception ignored){}
             }
-        }
-    }
-    private void configureDelay(Store store,boolean requested){
-        if(nativeIsRunning())return;
-        try{
-            String config="mode: rule\nconnection-notes: false\nunified-delay: "+requested+"\nrules: ['MATCH,REJECT']\n";
-            launch(store,config,"rule",true,false);
-            if(api("/configs","GET",null).getBoolean("unified-delay")!=requested){
-                String encoded=android.util.Base64.encodeToString(config.getBytes("UTF-8"),android.util.Base64.NO_WRAP);
-                api("/configs","PUT",new JSONObject().put("payload",encoded));
-            }
-        }catch(Exception ignored){
-            // A missing controller feature must not prevent a VPN connection.
-        }finally{
-            nativeStopEngine();
         }
     }
     private void launch(Store store,String yaml,String routeMode,boolean builtin,boolean ipv6)throws Exception{

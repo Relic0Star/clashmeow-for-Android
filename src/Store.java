@@ -87,11 +87,12 @@ final class Store {
             String k=it.next();JSONObject o=cat.getJSONObject(k);
             o.put("remote",!o.optString("url").isEmpty());o.remove("url");list.put(o.put("id",k));
         }
-        JSONObject o=parse(source(id()));
+        JSONArray flags=new JSONArray();
+        JSONObject o=parse(source(id()),flags);
         JSONArray ns=nodes(o),safe=new JSONArray();
         for(int i=0;i<ns.length();i++) {
             JSONObject p=ns.getJSONObject(i);
-            safe.put(new JSONObject().put("name",p.getString("name")).put("type",p.optString("type")).put("chain",chainable(p)).put("secure",eligible(p)));
+            safe.put(new JSONObject().put("name",p.getString("name")).put("type",p.optString("type")).put("chain",chainable(p)).put("secure",flags.getBoolean(i)));
         }
         JSONObject dns=o.optJSONObject("dns");
         JSONArray servers=dns==null?null:dns.optJSONArray("nameserver");int plain=0;
@@ -157,8 +158,19 @@ final class Store {
         JSONObject meta=new JSONObject().put("updated",System.currentTimeMillis()).put("url",url);
         String yaml=local!=null?local:url.isEmpty()?req.optString("yaml"):download(url,meta);
         check(!yaml.trim().isEmpty(),"请输入订阅链接或 YAML");
+        // Unwrap Base64 feeds before format detection, never for normal YAML.
+        if(yaml.indexOf(':')<0&&!yaml.trim().startsWith("#")){
+            try{
+                String payload=yaml.replace("\ufeff","").trim();
+                int flags=payload.indexOf('-')>=0||payload.indexOf('_')>=0?android.util.Base64.URL_SAFE:android.util.Base64.DEFAULT;
+                String decoded=new String(android.util.Base64.decode(payload,flags),"UTF-8");
+                if(decoded.indexOf(':')>=0&&decoded.indexOf('\ufffd')<0)yaml=decoded;
+            }catch(IllegalArgumentException ignored){}
+        }
+        yaml=ImportCompat.convert(yaml,meta);
+        check(yaml.getBytes("UTF-8").length<=8388608,"文件超过 8 MiB");
         JSONObject o=parse(yaml);
-        meta.put("skipped",o.optInt("_meow_skipped"));
+        meta.put("skipped",meta.optInt("skipped")+o.optInt("_meow_skipped"));
         validate(effective(o,id().equals(k)?prefs:new JSONObject(),"").toString());
         meta.put("name",name.isEmpty()?"配置 "+(cat.length()+1):name).put("count",nodes(o).length());
         write(file(k),yaml);cat.put(k,meta);

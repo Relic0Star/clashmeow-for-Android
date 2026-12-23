@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 W="$(cd "$(dirname "$0")" && pwd)"
-D="$W/build/android-native"
+D="$W/build/android-native/$(sha256sum "$W/native-source.tar.gz" | cut -c1-16)"
 mkdir -p "$D"
-if ! test -f "$D/ffi/Cargo.toml"; then tar -xzf "$W/native-source.tar.gz" -C "$D"; fi
+if ! test -f "$D/.extracted"; then
+  tar -xzf "$W/native-source.tar.gz" -C "$D"
+  touch "$D/.extracted"
+fi
 cd "$D/ffi"
 export NDK="$ANDROID_NDK_HOME" BORING_BSSL_RUST_CPPLIB=c++_static CMAKE_POLICY_VERSION_MINIMUM=3.5
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
@@ -25,5 +28,5 @@ export "CC_$t=$cc" "CXX_$t=$cc++" "AR_$t=$B/llvm-ar" "CARGO_TARGET_${u}_LINKER=$
 export "CMAKE_TOOLCHAIN_FILE_$t=$D/$target.cmake"
 env "CMAKE_TOOLCHAIN_FILE_$target=$D/$target.cmake" cargo build --locked -j "${JOBS:-8}" --release --target "$target" >"$D/$abi.log" 2>&1
 mkdir -p "$W/lib/$abi"
-cp "target/$target/release/libmeow_android_ffi.so" "$W/lib/$abi/"
+cp "${CARGO_TARGET_DIR:-target}/$target/release/libmeow_android_ffi.so" "$W/lib/$abi/"
 done

@@ -78,7 +78,21 @@ const extras = {
   按名称或地区搜索: ['Search name or region', '名前・地域を検索', '依名稱或地區搜尋'],
   按应用名或包名搜索: ['Search apps', 'アプリを検索', '搜尋應用或套件名'],
   保存链路: ['Save chain', '保存', '儲存鏈路'],
-  '粘贴 YAML 或分享链接': ['Local YAML', 'ローカル YAML', '本機 YAML'],
+  '粘贴 YAML、sing-box JSON 或分享链接': [
+    'Paste YAML, sing-box JSON or share links',
+    'YAML・sing-box JSON・共有リンクを貼り付け',
+    '貼上 YAML、sing-box JSON 或分享連結',
+  ],
+  'sing-box 仅导入节点，不导入路由和 DNS': [
+    'sing-box imports nodes only, without routing or DNS',
+    'sing-box はノードのみ取り込みます。ルートと DNS は対象外です',
+    'sing-box 僅匯入節點，不含路由和 DNS',
+  ],
+  '未找到兼容的 sing-box 出站节点': [
+    'No compatible sing-box outbounds',
+    '対応する sing-box ノードがありません',
+    '未找到相容的 sing-box 出站節點',
+  ],
   使用配置: ['Use', '使用', '使用設定'],
   加载更多: ['Load more', 'さらに表示', '載入更多'],
   连接后查看: ['Connect to view', '接続後に表示', '連線後查看'],
@@ -677,6 +691,7 @@ function profiles() {
           ratio = total ? Math.min(100, (used / total) * 100) : 0;
         return `<section class="profile ${selected ? 'chosen' : ''}">
  <div class="row">${tile(local ? 'direct' : p.remote ? 'cloud' : 'profiles', local ? 'neutral' : '')}<div class="grow"><h2>${esc(p.name)}</h2>${local ? '' : small(p.count + ' ' + tr('节点') + (p.updated ? ' · ' + tr('最近更新') + ' ' + new Date(p.updated).toLocaleDateString(locale) : ''))}</div>${selected ? `<span class="activeTag">${icon('check')}${tr('已启用')}</span>` : ''}</div>
+ ${p.nodesOnly ? small(tr('sing-box 仅导入节点，不导入路由和 DNS')) : ''}
  ${p.skipped ? small(tr('已跳过无效节点') + ' · ' + p.skipped) : ''}
  ${total || used ? `<div class="usage">${row(small(tr('流量用量')), `<b>${fmt(used)}${total ? ' / ' + fmt(total) : ''}</b>`)}${total ? `<div class="track"><i style="width:${ratio}%"></i></div>` : ''}</div>` : ''}
  ${p.expire ? small(tr('到期时间') + ' · ' + new Date(p.expire * 1000).toLocaleDateString(locale)) : ''}
@@ -709,7 +724,8 @@ function importSheet() {
     dialogTitle('添加订阅') +
       `<div class="seg"><button class="active" data-do="source" data-v="url">${tr('订阅链接')}</button>${btn('source', '粘贴内容', 'yaml')}</div>` +
       field('title', '配置名称（选填）') +
-      `<div id="viaUrl">${field('url', 'HTTPS URL', 'url')}</div><div id="viaText" hidden><textarea id="yaml" placeholder="${tr('粘贴 YAML 或分享链接')}" spellcheck="false"></textarea></div>` +
+      `<div id="viaUrl">${field('url', 'HTTPS URL', 'url')}</div><div id="viaText" hidden><textarea id="yaml" placeholder="${tr('粘贴 YAML、sing-box JSON 或分享链接')}" spellcheck="false"></textarea></div>` +
+      small(tr('sing-box 仅导入节点，不导入路由和 DNS')) +
       btn('add', '导入订阅', '', 'primary wide') +
       `<button class="wide flat" data-do="file">${icon('profiles')}${tr('从文件导入')}</button>`
   );
@@ -1049,7 +1065,7 @@ function more() {
     `<section class="panel">${line('battery', 'battery', '后台运行', esc(data.brand), 'cyan')}${line('vpn', 'vpn', '系统 VPN 设置', '', 'purple')}
  <label class="line">${tile('lang')}<span class="grow">${tr('语言')}</span><select id="lang">${opts(Object.entries({ 'zh-CN': '简体中文', 'zh-TW': '繁體中文', en: 'English', ja: '日本語' }), locale)}</select></label></section>
  <section class="panel">${line('release', 'release', '访问发布页', 'GitHub', 'neutral')}</section>
- <small class="version">Clash Meow 0.1.18-android.8 · Meow ${esc(data.version)}<br>Android API ${esc(data.sdk)}</small>`
+ <small class="version">Clash Meow 0.1.18-android.10 · Meow ${esc(data.version)}<br>Android API ${esc(data.sdk)}</small>`
   );
 }
 function networkPage() {
