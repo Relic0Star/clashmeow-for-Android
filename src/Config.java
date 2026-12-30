@@ -50,9 +50,11 @@ final class Config {
         }
         return o;
     }
+    private static final Set<String> CHAIN_TYPES=new HashSet<>(Arrays.asList("vless","vmess","ss","trojan","socks5","http","anytls","snell"));
+    private static final Set<String> RESERVED=new HashSet<>(Arrays.asList("MEOW-CHAIN","DIRECT","REJECT","REJECT-DROP","PASS","COMPATIBLE","GLOBAL","DNS"));
     static boolean chainable(JSONObject p) {
-        return p.optString("type").matches("vless|vmess|ss|trojan|socks5|http|anytls|snell")
-            && !p.optString("name").toUpperCase(Locale.ROOT).matches("MEOW-CHAIN|DIRECT|REJECT|REJECT-DROP|PASS|COMPATIBLE|GLOBAL|DNS")
+        return CHAIN_TYPES.contains(p.optString("type"))
+            && !RESERVED.contains(p.optString("name").toUpperCase(Locale.ROOT))
             && p.optString("dialer-proxy").isEmpty() && !p.optString("server").isEmpty() && p.optInt("port")>0 && p.optInt("port")<=65535;
     }
     static InetAddress ip(String s) {
@@ -74,6 +76,9 @@ final class Config {
     }
     static JSONArray nodes(JSONObject o) {
         JSONArray a=o.optJSONArray("proxies");return a==null?new JSONArray():a;
+    }
+    static boolean hasProviders(JSONObject profile) {
+        return profile.has("proxy-providers")||profile.has("rule-providers");
     }
     static JSONObject effective(JSONObject o,JSONObject prefs,String secure)throws Exception {
         // Mobile reads /connections, never the per-flow trace endpoint.

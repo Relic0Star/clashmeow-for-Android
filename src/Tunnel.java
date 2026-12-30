@@ -19,6 +19,7 @@ public final class Tunnel extends VpnService {
     static volatile String probeHost="cp.cloudflare.com";
     static final ExecutorService serial=Executors.newSingleThreadExecutor();
     private ParcelFileDescriptor fd;
+    private boolean activeHasProviders;
     static volatile Tunnel active;
     // Keep the existing OS route and descriptor while replacing a static profile.
     // Validate before touching the engine, and commit the selection only after startup.
@@ -29,27 +30,43 @@ public final class Tunnel extends VpnService {
         check(prefs.optJSONArray("chain")==null||prefs.getJSONArray("chain").length()==0,"切换前请先关闭链式代理");
         String old=store.id();
         check(target.equals("direct")||store.catalog().has(target),"找不到指定配置");
-        JSONObject conf=parse(store.source(target)),prev=parse(store.source(old));
-        for(JSONObject o:new JSONObject[]{conf,prev})check(!o.has("proxy-providers")&&!o.has("rule-providers"),"含外部提供器时，请先断开再切换");
-        String config=effective(conf,prefs,"").toString();
+        if(old.equals(target))return;
+        check(!service.activeHasProviders,"含外部提供器时，请先断开再切换");
+        JSONObject conf=parse(store.source(target));
+        check(!hasProviders(conf),"含外部提供器时，请先断开再切换");
+        String config=store.runtime(conf,prefs,"");
         Store.validate(config);
-        String rollback=effective(prev,prefs,"").toString();
+        // Retain the exact previous source until commit. Rebuild its runtime
+        // only on rollback, instead of reparsing it on every successful switch.
+        String previous=store.source(old);
         Future<String> result=serial.submit(()->{
-            if(service.cancelled||active!=service||!state.equals("on"))return "连接状态已改变";
-            state="starting";
+            synchronized(service){
+                if(service.cancelled||active!=service||!state.equals("on"))return "连接状态已改变";
+                state="starting";
+            }
             try {
                 service.reload(store,prefs,target,config);
+                check(!service.cancelled,"连接已取消");
                 check(store.db.edit().putString("active",target).commit(),"保存失败");
-                state="on";return "";
+                service.finishSwitch();return "";
             }catch(Throwable e){
                 store.db.edit().putString("active",old).apply();
                 if(service.cancelled)return "操作已取消";
-                try{service.reload(store,prefs,old,rollback);state="on";return "切换失败，已恢复原配置";}
-                catch(Throwable err){error="无法恢复原连接，请检查原配置后重连";service.stop();return error;}
+                try{
+                    service.reload(store,prefs,old,store.runtime(parse(previous),prefs,""));
+                    service.finishSwitch();return "切换失败，已恢复原配置";
+                }catch(Throwable err){
+                    if(service.cancelled)return "操作已取消";
+                    error="无法恢复原连接，请检查原配置后重连";service.stop();return error;
+                }
             }
         });
         String failure=result.get();
         check(failure.isEmpty(),failure);
+    }
+    private synchronized void finishSwitch(){
+        check(!cancelled&&active==this,"操作已取消");
+        state="on";
     }
     private void reload(Store store,JSONObject prefs,String target,String yaml)throws Exception{
         nativeStopEngine();
@@ -100,6 +117,7 @@ public final class Tunnel extends VpnService {
         // so the fingerprint must be computed before building the runtime.
         String profileId=store.id();
         JSONObject profile=parse(store.source(profileId));
+        activeHasProviders=hasProviders(profile);
         String fingerprint=guard?store.fingerprint(profileId,profile,secure):"";
         if(guard&&restoring)check(fingerprint.equals(store.db.getString("fingerprint","")),"节点配置已变化，请到安全页重新确认或取消恢复");
         String yaml=store.runtime(profile,p,secure);
@@ -176,18 +194,17 @@ public final class Tunnel extends VpnService {
             }
         };
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(change);
-        if(cancelled)return;
-        if(guard)store.db.edit().putString("restore",secure).putString("fingerprint",fingerprint).apply();
-        active=this;since=SystemClock.elapsedRealtime();state="on";
+        synchronized(this){
+            if(cancelled)return;
+            if(guard)store.db.edit().putString("restore",secure).putString("fingerprint",fingerprint).apply();
+            active=this;since=SystemClock.elapsedRealtime();state="on";
+        }
         getSystemService(NotificationManager.class).notify(17,note(guard?"已连接 · 网络保护":"VPN 已连接"));
     }
     static JSONObject api(String path,String method,JSONObject body)throws Exception {
-        return api(path,method,body,9000);
-    }
-    static JSONObject api(String path,String method,JSONObject body,int readTimeout)throws Exception {
         HttpURLConnection h=(HttpURLConnection)new URL(base+path).openConnection(java.net.Proxy.NO_PROXY);
         try {
-            h.setInstanceFollowRedirects(false);h.setConnectTimeout(2200);h.setReadTimeout(readTimeout);
+            h.setInstanceFollowRedirects(false);h.setConnectTimeout(2200);h.setReadTimeout(9000);
             h.setRequestProperty("Authorization","Bearer "+token);
             h.setRequestMethod(method);
             if(body!=null) {
@@ -195,8 +212,6 @@ public final class Tunnel extends VpnService {
                 try(OutputStream out=h.getOutputStream()){out.write(body.toString().getBytes("UTF-8"));}
             }
             int status=h.getResponseCode();
-            if(status==504&&path.startsWith("/proxies/")&&path.contains("/delay?"))
-                return new JSONObject().put("delay",0);
             check(status>=200&&status<300,"内核请求失败 · "+status);
             String text=read(h.getInputStream());return text.isEmpty()?new JSONObject():new JSONObject(text);
         }finally{h.disconnect();}

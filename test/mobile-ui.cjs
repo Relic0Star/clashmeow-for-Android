@@ -91,6 +91,9 @@ function fixture() {
         case 'forget':
           res = info;
           break;
+        case 'summary':
+          res = { name: group.now, delay: delays[names.indexOf(group.now)] };
+          break;
         case 'proxies':
           res = {
             proxies: {

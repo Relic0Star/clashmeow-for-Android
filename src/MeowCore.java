@@ -3,6 +3,9 @@ public final class MeowCore {
     static { System.loadLibrary("meow_android_ffi"); nativeInit(); }
     public static native void nativeInit();
     public static native String nativeConvert(String input,int task);
+    public static native String nativeProxySnapshot(boolean summary,boolean global);
+    public static native String nativeProbeProxy(long id,String name,String kind,String host);
+    public static native void nativeCancelProxyProbe(long id);
     public static native void nativeSetHomeDir(String path);
     public static native int nativeStartEngine(String addr,String secret,String mode,boolean builtin,boolean ipv6);
     public static native String nativeApiSecret();

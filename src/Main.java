@@ -17,6 +17,9 @@ import static io.github.relic0star.clashmeow.Config.*;
 public final class Main extends Activity {
     private static final String ORIGIN="https://appassets.androidplatform.net/";
     private static final ExecutorService jobs=Executors.newSingleThreadExecutor(), probes=Executors.newFixedThreadPool(5);
+    private static final java.util.concurrent.atomic.AtomicLong probeIds=new java.util.concurrent.atomic.AtomicLong();
+    private final Set<Long> activeProbes=new HashSet<>();
+    private volatile long probeGeneration;
     private WebView page;
     private Store store;
     private volatile Set<String> launchable=Collections.emptySet();
@@ -124,7 +127,7 @@ public final class Main extends Activity {
         page.evaluateJavascript("typeof goBack==='function'&&goBack()",result->{if(!"true".equals(result))moveTaskToBack(true);});
     }
     @Override public void onBackPressed(){back();}
-    @Override protected void onDestroy(){if(page!=null){page.removeJavascriptInterface("Meow");page.destroy();page=null;}super.onDestroy();}
+    @Override protected void onDestroy(){cancelProbes();if(page!=null){page.removeJavascriptInterface("Meow");page.destroy();page=null;}super.onDestroy();}
     void js(String code){runOnUiThread(()->{if(page!=null&&!isDestroyed())page.evaluateJavascript(code,null);});}
     void request(String key) {
         if(!Tunnel.state.equals("off"))return;
@@ -173,16 +176,65 @@ public final class Main extends Activity {
             }catch(Throwable t){return "{\"state\":\"off\"}";}
         }
         @JavascriptInterface public void send(int id,String action,String body){
-            (action.equals("delay")?probes:jobs).execute(()->{
+            // Cancellation must not sit behind the five probes it is cancelling.
+            if(action.equals("cancelProbes")||action.equals("stop"))cancelProbes();
+            if(action.equals("cancelProbes")){js("answer("+id+",null,null)");return;}
+            if(action.equals("stop")){
+                // Do not wait for subscription downloads on the profile queue.
+                runOnUiThread(()->{
+                    try {
+                        if(!Tunnel.state.equals("off"))startService(new Intent(Main.this,Tunnel.class).setAction("disconnect"));
+                        js("answer("+id+",null,null)");
+                    }catch(Exception e){js("answer("+id+","+JSONObject.quote(message(e))+")");}
+                });
+                return;
+            }
+            boolean delay=action.equals("delay");
+            long generation=probeGeneration;
+            (delay?probes:jobs).execute(()->{
                 try {
-                    Object response=dispatch(action,new JSONObject(body));
-                    js("answer("+id+",null,"+(response==null?"null":response.toString())+")");
+                    JSONObject request=new JSONObject(body);
+                    Object response=delay?measure(request,generation):dispatch(action,request);
+                    // Native snapshots are already JSON. Keep names like "__proto__"
+                    // as data, without reconstructing thousands of objects in Java.
+                    String json=response instanceof String?"JSON.parse("+JSONObject.quote((String)response)+")":String.valueOf(response);
+                    js("answer("+id+",null,"+json+")");
                 }catch(Throwable e){js("answer("+id+","+JSONObject.quote(message(e))+")");}
             });
         }
     }
+    private static void checkSession(long session){
+        check(Tunnel.state.equals("on")&&session==Tunnel.since,"连接状态已改变");
+    }
+    private void cancelProbes(){
+        synchronized(activeProbes){
+            probeGeneration++;
+            for(long id:activeProbes)nativeCancelProxyProbe(id);
+        }
+    }
+    private JSONObject measure(JSONObject request,long generation)throws Exception {
+        long session=request.getLong("session"),id=probeIds.incrementAndGet();
+        String name=request.getString("name");
+        check(!name.isEmpty()&&!name.matches("\\.{1,2}"),"无效节点名称");
+        String kind=request.optBoolean("retry")?"delay-retry":"delay";
+        synchronized(activeProbes){
+            checkSession(session);
+            check(Tunnel.secure.isEmpty(),"保护模式下不允许测速");
+            check(generation==probeGeneration,"测速已停止");
+            activeProbes.add(id);
+        }
+        try {
+            JSONObject result=new JSONObject(nativeProbeProxy(id,name,kind,Tunnel.probeHost));
+            checkSession(session);
+            check(generation==probeGeneration&&result.has("delay"),"测速失败");
+            return result;
+        }finally{
+            synchronized(activeProbes){activeProbes.remove(id);}
+        }
+    }
     private Object dispatch(String op,JSONObject r)throws Exception {
         if(op.equals("info")){if(!ready){store.prepare();ready=true;}return store.info();}
+        if(op.equals("profileDetails"))return store.profileDetails(r.getString("id"));
         if(op.equals("dnsTest"))return Resolver.test(r.getString("dns"));
         if(op.equals("forget")){check(Tunnel.state.equals("off"),"请先断开 VPN");store.forget();Tunnel.error="";return store.info();}
         if(op.equals("preview")){
@@ -190,7 +242,6 @@ public final class Main extends Activity {
             return store.preview(r.getJSONArray("hops"));
         }
         if(op.equals("start")){String key=r.optString("secure");runOnUiThread(()->request(key));return null;}
-        if(op.equals("stop")){if(!Tunnel.state.equals("off"))startService(new Intent(this,Tunnel.class).setAction("disconnect"));return null;}
         if(op.equals("file")||op.equals("battery")||op.equals("vpn")||op.equals("release")){
             Intent i=op.equals("file")?new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"):
                 op.equals("vpn")?new Intent("android.settings.VPN_SETTINGS"):op.equals("release")?new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/Relic0Star/clashmeow-for-Android/releases/latest")):
@@ -225,41 +276,25 @@ public final class Main extends Activity {
             store.db.edit().putString("settings",prefs.put("mode",mode).toString()).apply();return null;
         }
         check(Tunnel.state.equals("on"),"请先连接 VPN");
-        if(op.equals("proxies")){
-            // Only transfer the most recent measurement, not full probe histories
-            // and per-provider diagnostics, across the WebView bridge.
-            JSONObject proxies=Tunnel.api("/proxies","GET",null).getJSONObject("proxies");
-            JSONObject compact=new JSONObject();
-            for(Iterator<String> it=proxies.keys();it.hasNext();){
-                String key=it.next();
-                JSONObject p=proxies.optJSONObject(key);
-                if(p==null)continue;
-                JSONArray history=p.optJSONArray("history");
-                JSONObject last=history==null?null:history.optJSONObject(history.length()-1);
-                JSONObject item=new JSONObject().put("type",p.optString("type"));
-                if(p.has("all"))item.put("all",p.optJSONArray("all")).put("now",p.optString("now"));
-                if(last!=null)item.put("delay",last.optInt("delay"));
-                compact.put(key,item);
-            }
-            return new JSONObject().put("proxies",compact);
+        if(op.equals("proxies")||op.equals("summary")){
+            long session=r.getLong("session");
+            checkSession(session);
+            String snapshot=nativeProxySnapshot(op.equals("summary"),Tunnel.mode.equals("global"));
+            checkSession(session);
+            check(snapshot!=null&&!snapshot.isEmpty(),"读取节点失败");
+            return snapshot;
         }
         if(op.matches("connections|rules"))return Tunnel.api("/"+op,"GET",null);
         if(op.equals("logs"))return new JSONObject().put("text",nativeGetLogs());
         if(op.equals("close"))return Tunnel.api("/connections/"+Uri.encode(r.getString("id")),"DELETE",null);
         String name=r.getString("name");check(!name.matches("\\.{1,2}"),"无效节点名称");
-        if(op.equals("delay")){
-            long session=r.getLong("session");
-            check(Tunnel.secure.isEmpty(),"保护模式下不允许测速");
-            check(session==Tunnel.since,"连接状态已改变");
-            int timeout=r.optBoolean("retry",false)?10000:6000;
-            JSONObject result=Tunnel.api("/proxies/"+Uri.encode(name)+"/delay?timeout="+timeout+"&expected=204&url="+Uri.encode("https://"+Tunnel.probeHost+"/generate_204"),"GET",null,timeout+3000);
-            check(session==Tunnel.since&&Tunnel.state.equals("on"),"连接状态已改变");
-            return result;
-        }
         if(op.equals("choose")){
+            long session=r.getLong("session");
+            checkSession(session);
             check(Tunnel.secure.isEmpty(),"本次保护已锁定节点");
             String group=r.getString("group");check(!group.matches("\\.{1,2}"),"无效策略组");
             Tunnel.api("/proxies/"+Uri.encode(group),"PUT",new JSONObject().put("name",name));
+            checkSession(session);
             String key="groups."+store.id();
             JSONObject saved=new JSONObject(store.db.getString(key,"{}")).put(group,name);
             store.db.edit().putString(key,saved.toString()).apply();return null;

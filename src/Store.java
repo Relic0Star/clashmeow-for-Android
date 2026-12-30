@@ -24,7 +24,12 @@ final class Store {
         try {stream.write(text.getBytes("UTF-8"));f.finishWrite(stream);}
         catch(Exception ex){f.failWrite(stream);throw ex;}
     }
-    synchronized void prepare()throws Exception {
+    private static final Object prepareLock=new Object();
+    void prepare()throws Exception {
+        // The activity and VPN service use different Store instances.
+        synchronized(prepareLock){prepareHome();}
+    }
+    private void prepareHome()throws Exception {
         for(String geo:new String[]{"country.mmdb","GeoLite2-ASN.mmdb"}) {
             File dest=new File(home,geo.startsWith("c")?"Country.mmdb":geo);
             if(dest.isFile()&&dest.length()>0)continue;
@@ -87,8 +92,14 @@ final class Store {
             String k=it.next();JSONObject o=cat.getJSONObject(k);
             o.put("remote",!o.optString("url").isEmpty());o.remove("url");list.put(o.put("id",k));
         }
+        // Startup, the running node list and catalog changes need no YAML parse.
+        return new JSONObject().put("restore",db.getString("restore","")).put("active",id()).put("profiles",list).put("prefs",settings())
+            .put("version",nativeVersion()).put("sdk",android.os.Build.VERSION.SDK_INT).put("brand",android.os.Build.MANUFACTURER);
+    }
+    JSONObject profileDetails(String key)throws Exception {
+        check(key.equals(id()),"当前配置已更改");
         JSONArray flags=new JSONArray();
-        JSONObject o=parse(source(id()),flags);
+        JSONObject o=parse(source(key),flags);
         JSONArray ns=nodes(o),safe=new JSONArray();
         for(int i=0;i<ns.length();i++) {
             JSONObject p=ns.getJSONObject(i);
@@ -97,8 +108,8 @@ final class Store {
         JSONObject dns=o.optJSONObject("dns");
         JSONArray servers=dns==null?null:dns.optJSONArray("nameserver");int plain=0;
         if(servers!=null)for(int i=0;i<servers.length();i++)if(!servers.optString(i).matches("^(https|tls|quic|h3)://.*"))plain++;
-        return new JSONObject().put("restore",db.getString("restore","")).put("active",id()).put("profiles",list).put("prefs",settings()).put("nodes",safe)
-            .put("version",nativeVersion()).put("dns",servers==null?0:servers.length()).put("plain",plain).put("sdk",android.os.Build.VERSION.SDK_INT).put("brand",android.os.Build.MANUFACTURER);
+        check(key.equals(id()),"当前配置已更改");
+        return new JSONObject().put("nodes",safe).put("dns",servers==null?0:servers.length()).put("plain",plain);
     }
     static URL allowed(String text)throws Exception {
         URL u;
@@ -130,7 +141,7 @@ final class Store {
         SharedPreferences.Editor edit=db.edit();
         if(action.equals("remove")) {
             check(!id().equals(k)&&cat.has(k),"不能删除正在使用的配置");cat.remove(k);
-            check(edit.putString("catalog",cat.toString()).commit(),"保存失败");
+            check(edit.remove("groups."+k).putString("catalog",cat.toString()).commit(),"保存失败");
             file(k).delete();return;
         }
         if(action.equals("settings")) {
@@ -171,8 +182,10 @@ final class Store {
         check(yaml.getBytes("UTF-8").length<=8388608,"文件超过 8 MiB");
         JSONObject o=parse(yaml);
         meta.put("skipped",meta.optInt("skipped")+o.optInt("_meow_skipped"));
+        // effective() can narrow the list to a relay or add a local game adapter.
+        meta.put("name",name.isEmpty()?"配置 "+(cat.length()+1):name).put("count",nodes(o).length())
+            .put("providers",o.optJSONObject("proxy-providers")!=null&&o.getJSONObject("proxy-providers").length()>0);
         validate(effective(o,id().equals(k)?prefs:new JSONObject(),"").toString());
-        meta.put("name",name.isEmpty()?"配置 "+(cat.length()+1):name).put("count",nodes(o).length());
         write(file(k),yaml);cat.put(k,meta);
         if(!refresh&&id().equals("direct")&&Tunnel.state.equals("off"))edit.putString("active",k);
         check(edit.putString("catalog",cat.toString()).commit(),"保存失败");

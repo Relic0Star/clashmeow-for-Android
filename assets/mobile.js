@@ -22,6 +22,12 @@ let hops = [],
   route = 'all',
   busy = 0;
 const extras = {
+  动态节点: ['Dynamic nodes', '動的ノード', '動態節點'],
+  连接后加载动态节点: [
+    'Connect to load dynamic nodes',
+    '接続後に動的ノードを読み込みます',
+    '連線後載入動態節點',
+  ],
   重测失败项: ['Retry failed', '失敗分を再測定', '重測失敗項'],
   统一延迟: ['Unified delay', '統一遅延', '統一延遲'],
   完整连接: ['Full connection', '接続全体', '完整連線'],
@@ -423,10 +429,12 @@ let parent = 'home',
   lastSample,
   traffic = [],
   currentProxy = '',
+  viewSession,
   rate = [0, 0],
   sheetOrigin;
 const isOn = () => state.state === 'on';
 const nodeRows = new Map();
+const probing = new Set();
 let shortlist = [],
   recommendation = null;
 const subhead = (x) => `<h2 class="caption">${tr(x)}</h2>`;
@@ -440,6 +448,10 @@ function locked() {
 }
 function current() {
   return data.profiles.find((x) => x.id === data.active) || { name: t('本地直连'), id: 'direct' };
+}
+function profileCount(profile) {
+  const count = Number(profile.count ?? data.nodes?.length) || 0;
+  return profile.providers && !count ? tr('动态节点') : count + ' ' + tr('节点');
 }
 function goBack() {
   if (!$('#sheet').hidden) {
@@ -464,14 +476,48 @@ function go(p) {
   draw();
 }
 function apply(d) {
+  const profile = d.profiles.find((p) => p.id === d.active);
+  const sameProfile =
+    data &&
+    d.active === data.active &&
+    profile?.updated === current().updated &&
+    profile?.count === current().count &&
+    profile?.providers === current().providers;
+  if (sameProfile && !d.nodes && data.nodes) {
+    d.nodes = data.nodes;
+    d.dns = data.dns;
+    d.plain = data.plain;
+  }
+  if (!sameProfile || viewSession !== state.session) {
+    group = '';
+    delays.clear();
+    currentProxy = '';
+  }
+  viewSession = state.session;
+  if (!data || data.nodes !== d.nodes) nodeIndex = new Map((d.nodes || []).map((x) => [x.name, x]));
   data = d;
   prefs = d.prefs;
   cache = {};
-  group = '';
-  delays.clear();
-  currentProxy = '';
-  nodeIndex = new Map(data.nodes.map((x) => [x.name, x]));
   draw();
+}
+// Keep only display fields for this loaded profile. The engine supplies the
+// live list. Offline browsing, relay setup and security also need eligibility.
+async function loadProfileDetails(n) {
+  const target = data;
+  try {
+    if (!target.detailsTask) target.detailsTask = rpc('profileDetails', { id: target.active });
+    const details = await target.detailsTask;
+    if (target !== data) return;
+    target.nodes = details.nodes;
+    target.dns = details.dns;
+    target.plain = details.plain;
+    nodeIndex = new Map(target.nodes.map((x) => [x.name, x]));
+    if (n === epoch) draw();
+  } catch (e) {
+    if (target === data && n === epoch) view.innerHTML = card(esc(e.message) + btn('reload', '重试'));
+  } finally {
+    delete target.detailsTask;
+  }
 }
 async function reloadData() {
   try {
@@ -549,10 +595,16 @@ function draw() {
   shortlist = [];
   recommendation = null;
   epoch++;
-  batch++;
+  invalidateProbes();
   activeBatch = null;
   chromeUI();
   view.dataset.page = page;
+  if (!data.nodes && (page === 'chain' || page === 'security' || (page === 'nodes' && !isOn()))) {
+    view.innerHTML = card(small(tr('正在读取')));
+    syncVpnControls();
+    loadProfileDetails(epoch);
+    return;
+  }
   const builder = { home, profiles, nodes, apps, more, chain, security, networkPage }[page] || tools;
   view.innerHTML = `<div class="page">${builder()}</div>`;
   syncVpnControls();
@@ -560,7 +612,7 @@ function draw() {
   if (
     page === 'home' &&
     isOn() &&
-    data.nodes.length &&
+    data.active !== 'direct' &&
     !state.secure &&
     !prefs.chain?.length &&
     (locked() || prefs.mode !== 'direct')
@@ -601,7 +653,7 @@ function home() {
     )
     .join('')}</div></div>`;
   const profile = `<section class="panel summary">
- <button class="line" data-do="${direct && !data.profiles.length ? 'import' : 'profiles'}">${tile('profiles')}<span class="grow"><small>${tr('当前配置')}</small><b>${esc(current().name)}</b></span><span class="hint">${direct ? tr(data.profiles.length ? '管理订阅' : '导入订阅') : data.nodes.length + ' ' + tr('节点')}</span>${icon('next')}</button>
+ <button class="line" data-do="${direct && !data.profiles.length ? 'import' : 'profiles'}">${tile('profiles')}<span class="grow"><small>${tr('当前配置')}</small><b>${esc(current().name)}</b></span><span class="hint">${direct ? tr(data.profiles.length ? '管理订阅' : '导入订阅') : profileCount(current())}</span>${icon('next')}</button>
  ${
    direct
      ? `<p class="note">${tr('只有直连规则，连接不会隐藏你的 IP。')}</p>`
@@ -618,18 +670,11 @@ function home() {
   return `<div class="dashboard"><div>${hero}${state.error ? card('<p class="warn">' + esc(state.error) + '</p>') : ''}${stats}</div><div>${modes}${profile}${quick}</div></div>`;
 }
 async function homeNode(n) {
-  const p = (await rpc('proxies')).proxies || {};
+  const { name, delay } = await rpc('summary', { session: state.session });
   if (n !== epoch || !$('#nodeName')) return;
-  const keys = Object.keys(p).filter((k) => Array.isArray(p[k].all));
-  const key =
-    state.mode === 'global' && keys.includes('GLOBAL')
-      ? 'GLOBAL'
-      : keys.find((k) => k !== 'GLOBAL') || keys[0];
-  const name = p[key]?.now;
-  if (!name) return;
-  currentProxy = name;
-  $('#nodeName').innerHTML = identify(name);
-  const v = delays.get(name) ?? p[name]?.delay ?? p[name]?.history?.slice(-1)[0]?.delay;
+  currentProxy = name || '';
+  $('#nodeName').innerHTML = name ? identify(name) : tr('选择节点');
+  const v = delays.get(name) ?? delay;
   if (v > 0) $('#homeDelay').textContent = v + ' ms';
 }
 function sample() {
@@ -651,23 +696,35 @@ function sample() {
   }
   lastSample = isOn() ? { time: now, bytes, seconds: state.seconds } : null;
 }
+const flatSpark =
+  'M' + Array.from({ length: 30 }, (_, i) => ((i * 72) / 29).toFixed(1) + ',34.0').join(' ');
 function live() {
   if (!$('#up')) return;
-  $('#uptime span').textContent = duration(isOn() ? state.seconds || 0 : 0);
+  const clock = $('#uptime span'),
+    time = duration(isOn() ? state.seconds || 0 : 0);
+  if (clock.textContent !== time) clock.textContent = time;
   ['down', 'up'].forEach((key, i) => {
     const [n, u] = fmt(Math.round(rate[i])).split(' ');
     const speed = $('#' + key + 'Rate');
     if (speed.textContent !== n + ' ' + u + '/s') speed.innerHTML = `<strong>${n}</strong> ${u}/s`;
-    $('#' + key).textContent = fmt(state[key]);
-    const values = traffic.map((pair) => pair[i]),
-      max = Math.max(1024, ...values);
-    const points = Array(30 - values.length)
-      .fill(0)
-      .concat(values)
-      .map((v, k) => `${((k * 72) / 29).toFixed(1)},${(34 - (31 * v) / max).toFixed(1)}`)
-      .join(' ');
-    const path = 'M' + points;
-    $('.' + key + ' .curve').setAttribute('d', path);
+    const total = $('#' + key),
+      value = fmt(state[key]);
+    if (total.textContent !== value) total.textContent = value;
+    const curve = $('.' + key + ' .curve');
+    let path = flatSpark;
+    if (traffic.some((pair) => pair[i] > 0)) {
+      const values = traffic.map((pair) => pair[i]),
+        max = Math.max(1024, ...values);
+      path =
+        'M' +
+        Array(30 - values.length)
+          .fill(0)
+          .concat(values)
+          .map((v, k) => `${((k * 72) / 29).toFixed(1)},${(34 - (31 * v) / max).toFixed(1)}`)
+          .join(' ');
+    }
+    if (curve.getAttribute('d') === path) return;
+    curve.setAttribute('d', path);
     $('.' + key + ' .area').setAttribute('d', path + ' V36 H0Z');
   });
 }
@@ -690,7 +747,7 @@ function profiles() {
         const total = Number(p.total || 0),
           ratio = total ? Math.min(100, (used / total) * 100) : 0;
         return `<section class="profile ${selected ? 'chosen' : ''}">
- <div class="row">${tile(local ? 'direct' : p.remote ? 'cloud' : 'profiles', local ? 'neutral' : '')}<div class="grow"><h2>${esc(p.name)}</h2>${local ? '' : small(p.count + ' ' + tr('节点') + (p.updated ? ' · ' + tr('最近更新') + ' ' + new Date(p.updated).toLocaleDateString(locale) : ''))}</div>${selected ? `<span class="activeTag">${icon('check')}${tr('已启用')}</span>` : ''}</div>
+ <div class="row">${tile(local ? 'direct' : p.remote ? 'cloud' : 'profiles', local ? 'neutral' : '')}<div class="grow"><h2>${esc(p.name)}</h2>${local ? '' : small(profileCount(p) + (p.updated ? ' · ' + tr('最近更新') + ' ' + new Date(p.updated).toLocaleDateString(locale) : ''))}</div>${selected ? `<span class="activeTag">${icon('check')}${tr('已启用')}</span>` : ''}</div>
  ${p.nodesOnly ? small(tr('sing-box 仅导入节点，不导入路由和 DNS')) : ''}
  ${p.skipped ? small(tr('已跳过无效节点') + ' · ' + p.skipped) : ''}
  ${total || used ? `<div class="usage">${row(small(tr('流量用量')), `<b>${fmt(used)}${total ? ' / ' + fmt(total) : ''}</b>`)}${total ? `<div class="track"><i style="width:${ratio}%"></i></div>` : ''}</div>` : ''}
@@ -764,10 +821,10 @@ function matches(n, q) {
 let limit = 60,
   visible = [];
 async function loadNodes(n) {
-  const server = isOn() ? (await rpc('proxies')).proxies || {} : {};
+  const snapshot = isOn() ? await rpc('proxies', { session: state.session }) : {};
   if (n !== epoch) return;
-  cache = server;
-  groups = Object.keys(cache).filter((k) => Array.isArray(cache[k].all));
+  cache = snapshot.proxies || {};
+  groups = (snapshot.groups || Object.keys(cache)).filter((k) => Array.isArray(cache[k]?.all));
   if (!groups.includes(group))
     group =
       state.mode === 'global' && groups.includes('GLOBAL')
@@ -787,20 +844,59 @@ const latency = (n) =>
     : Number(cache[n]?.delay ?? cache[n]?.history?.slice(-1)[0]?.delay) || null;
 const quality = (v) => (v === null ? '' : v <= 0 ? 'bad' : v < 150 ? 'fast' : v < 350 ? 'fair' : 'slow');
 const latencyText = (v) => (v === null ? t('测速') : v === 0 ? t('超时') : v < 0 ? t('失败') : v + ' ms');
-function renderNodes() {
+function renderNodes(keepRows = false) {
+  const previous = visible;
   const g = group && cache[group],
     q = $('#search').value.trim().toLowerCase();
-  const can = g && /selector|select/i.test(g.type) && !state.secure;
-  visible = (g ? g.all : data.nodes.map((n) => n.name)).filter((n) => matches(n, q));
-  if (sorted)
-    visible.sort(
-      (a, b) => (latency(a) > 0 ? latency(a) : Infinity) - (latency(b) > 0 ? latency(b) : Infinity)
-    );
+  const all = g ? g.all : (data.nodes || []).map((n) => n.name);
+  visible = q ? all.filter((n) => matches(n, q)) : sorted ? all.slice() : all;
+  if (sorted) {
+    const rank = (n) => {
+      const value = latency(n);
+      return value > 0 ? value : Infinity;
+    };
+    visible.sort((a, b) => rank(a) - rank(b));
+  }
+  const list = $('#list');
+  if (keepRows && previous.length === visible.length) {
+    // A measurement already updated each visible badge. Move only rows whose
+    // rank changed. Fall back to rendering if new nodes entered this page.
+    const count = Math.min(limit, visible.length);
+    let start = 0;
+    while (start < count && visible[start] === previous[start]) start++;
+    if (start === count) return;
+    const rows = visible.slice(start, count).map((name) => nodeRows.get(name));
+    if (nodeRows.size === count && rows.every(Boolean)) {
+      let anchor = list.children[start];
+      for (const row of rows) {
+        if (row === anchor) anchor = anchor.nextElementSibling;
+        else list.insertBefore(row, anchor);
+      }
+      return;
+    }
+  }
   $('#count').textContent = visible.length + ' ' + t('节点') + (sorted ? ' · ' + t('按延迟排序') : '');
-  $('#list').className = 'nodes ' + layout;
-  $('#list').innerHTML =
+  list.className = 'nodes ' + layout;
+  list.replaceChildren();
+  nodeRows.clear();
+  if (visible.length) appendNodes(0);
+  else if (!q && !isOn() && current().providers)
+    list.innerHTML = `<section class="empty">${tile('cloud')}<h2>${tr('连接后加载动态节点')}</h2></section>`;
+  else
+    list.innerHTML = `<section class="empty">${tile(q ? 'search' : 'nodes')}<h2>${tr(q ? '没有匹配项' : '无可用节点')}</h2>${!q ? small(tr('添加后可选择代理节点')) + btn('profiles', '管理订阅', '', 'primary') : ''}</section>`;
+  const test = $('[data-do="test"]');
+  if (test) test.disabled = !visible.length && !activeBatch;
+}
+function appendNodes(start) {
+  const g = group && cache[group],
+    can = g && /^(selector|select)$/i.test(g.type) && !state.secure,
+    list = $('#list');
+  if (start) list.querySelector('[data-do="moreNodes"]')?.remove();
+  const last = list.lastElementChild;
+  list.insertAdjacentHTML(
+    'beforeend',
     visible
-      .slice(0, limit)
+      .slice(start, limit)
       .map((n) => {
         const selected = g && n === g.now,
           meta = cache[n] || nodeIndex.get(n) || {},
@@ -809,17 +905,15 @@ function renderNodes() {
  <button class="nodeMain" data-do="${can ? 'choose' : 'noop'}" data-v="${esc(n)}" aria-pressed="${!!selected}"><span class="nodeTitle">${identify(n)}${selected ? icon('check') : ''}</span><small>${esc(meta.type || '—')}</small></button>
  ${isOn() && !state.secure ? `<button data-do="delay" class="delay ${quality(v)}" data-v="${esc(n)}" aria-label="${tr('测速')} ${esc(n)}">${esc(latencyText(v))}</button>` : ''}</div>`;
       })
-      .join('') +
-    (visible.length > limit ? btn('moreNodes', '加载更多', '', 'wide') : '') +
-    (!visible.length
-      ? `<section class="empty">${tile(q ? 'search' : 'nodes')}<h2>${tr(q ? '没有匹配项' : '无可用节点')}</h2>${!q ? small(tr('添加后可选择代理节点')) + btn('profiles', '管理订阅', '', 'primary') : ''}</section>`
-      : '');
-  nodeRows.clear();
-  for (const row of $('#list').querySelectorAll('.node')) {
+      .join('') + (visible.length > limit ? btn('moreNodes', '加载更多', '', 'wide') : '')
+  );
+  for (
+    let row = last ? last.nextElementSibling : list.firstElementChild;
+    row?.classList.contains('node');
+    row = row.nextElementSibling
+  ) {
     nodeRows.set(row.firstElementChild.dataset.v, row);
   }
-  const test = $('[data-do="test"]');
-  if (test) test.disabled = !visible.length && !activeBatch;
 }
 async function chooseNode(name) {
   const n = epoch,
@@ -827,7 +921,7 @@ async function chooseNode(name) {
     g = cache[key];
   if (!g || !isOn() || state.secure || !g.all.includes(name)) return;
   if (activeBatch && shortlist.length) stopBatch();
-  await rpc('choose', { group: key, name });
+  await rpc('choose', { group: key, name, session: state.session });
   if (n !== epoch || cache[key] !== g) return;
   const old = g.now;
   g.now = name;
@@ -852,25 +946,24 @@ function clearSuggestion() {
 function offerRetest(names) {
   const g = cache[group];
   if (!g || !isOn() || state.secure) return;
-  const failed = names.filter((name) => delays.get(name) <= 0).length;
+  const failed = names.some((name) => delays.get(name) <= 0);
   if (failed) $('#suggest').innerHTML = btn('retryFailed', '重测失败项', '', 'small');
   if (!/^(selector|select)$/i.test(g.type)) return;
   // Never recommend a policy group, DIRECT, a reject rule or an unknown adapter.
-  shortlist = names
-    .filter(
-      (name) =>
-        delays.get(name) > 0 &&
-        cache[name] &&
-        nodeIndex.has(name) &&
-        !Array.isArray(cache[name]?.all) &&
-        !/^(direct|reject.*|pass|compatible|dns|blackhole)$/i.test(name) &&
-        !/^(direct|reject.*|pass|compatible|dns|blackhole)$/i.test(
-          cache[name]?.type || nodeIndex.get(name).type
-        )
-    )
-    .sort((a, b) => delays.get(a) - delays.get(b))
-    .slice(0, 3)
-    .map((name) => ({ name, samples: [delays.get(name)] }));
+  shortlist = [];
+  const reserved = /^(direct|reject.*|pass(-rule)?|compatible|dns|blackhole|meow-(game|secure|chain))$/i;
+  const supported =
+    /^(shadowsocks|ss|socks5|http|vmess|vless|trojan|hysteria2|trusttunnel|anytls|snell|wireguard|masque)$/i;
+  for (const name of names) {
+    const v = delays.get(name);
+    if (!(v > 0) || (shortlist.length === 3 && v >= shortlist[2].samples[0])) continue;
+    const node = cache[name];
+    if (!node || Array.isArray(node.all) || reserved.test(name) || !supported.test(node.type)) continue;
+    let i = shortlist.length;
+    while (i && shortlist[i - 1].samples[0] > v) i--;
+    shortlist.splice(i, 0, { name, samples: [v] });
+    if (shortlist.length > 3) shortlist.pop();
+  }
   if (shortlist.length)
     $('#suggest').insertAdjacentHTML(
       'afterbegin',
@@ -879,7 +972,7 @@ function offerRetest(names) {
 }
 async function retest() {
   if (!shortlist.length || activeBatch || state.secure || !isOn()) return;
-  const id = ++batch,
+  const id = invalidateProbes(),
     n = epoch,
     items = shortlist;
   activeBatch = id;
@@ -901,7 +994,7 @@ async function retest() {
   for (const item of valid) item.median = item.samples.slice().sort((a, b) => a - b)[1];
   const best = valid.sort((a, b) => a.median - b.median)[0];
   stopBatch();
-  renderNodes();
+  if (sorted) renderNodes(true);
   if (!best) {
     say('没有连续三次成功的节点');
     return;
@@ -914,7 +1007,16 @@ async function retest() {
         : btn('useBest', '切换至此节点', '', 'small primary')
     }</div>`;
 }
+function invalidateProbes() {
+  if (probing.size) {
+    probing.clear();
+    rpc('cancelProbes').catch(() => {});
+  }
+  return ++batch;
+}
 async function probe(name, n = epoch, session = batch, retry = false) {
+  if (probing.has(name)) return '';
+  probing.add(name);
   let v;
   try {
     const x = await rpc('delay', { name, session: state.session, retry });
@@ -923,17 +1025,20 @@ async function probe(name, n = epoch, session = batch, retry = false) {
     v = -1;
   }
   if (epoch !== n || session !== batch) return '';
+  probing.delete(name);
   delays.set(name, v);
   const b = nodeRows.get(name)?.querySelector('.delay');
+  const text = latencyText(v);
   if (b) {
-    b.textContent = latencyText(v);
-    b.className = 'delay ' + quality(v);
+    const cls = 'delay ' + quality(v);
+    if (b.textContent !== text) b.textContent = text;
+    if (b.className !== cls) b.className = cls;
   }
-  return latencyText(v);
+  return text;
 }
 function stopBatch() {
   clearSuggestion();
-  batch++;
+  invalidateProbes();
   activeBatch = null;
   const el = $('[data-do="test"]');
   if (el) {
@@ -944,21 +1049,25 @@ function stopBatch() {
 async function runBatch(el, failedOnly = false) {
   if (activeBatch) {
     stopBatch();
-    renderNodes();
+    if (sorted) renderNodes(true);
     return;
   }
   const candidates = [...new Set(visible)];
   const q = failedOnly ? candidates.filter((name) => delays.get(name) <= 0) : candidates;
   if (!q.length || !isOn() || state.secure) return;
   clearSuggestion();
-  const id = ++batch,
+  const id = invalidateProbes(),
     n = epoch,
     filterAtStart = $('#search').value;
   let index = 0,
     finished = 0;
   activeBatch = id;
   el.disabled = false;
-  const progress = () => (el.textContent = t('停止测速') + '  ' + finished + '/' + q.length);
+  let pendingFrame = false;
+  const progress = () => {
+    pendingFrame = false;
+    if (batch === id) el.textContent = t('停止测速') + '  ' + finished + '/' + q.length;
+  };
   progress();
   await Promise.all(
     Array.from({ length: Math.min(q.length, failedOnly ? 2 : 5) }, async () => {
@@ -966,14 +1075,17 @@ async function runBatch(el, failedOnly = false) {
         await probe(q[index++], n, id, failedOnly);
         if (batch === id) {
           finished++;
-          progress();
+          if (!pendingFrame) {
+            pendingFrame = true;
+            requestAnimationFrame(progress);
+          }
         }
       }
     })
   );
   if (batch === id) {
     stopBatch();
-    if (sorted) renderNodes();
+    if (sorted) renderNodes(true);
     if ($('#search').value === filterAtStart) offerRetest(candidates);
   }
 }
@@ -1065,7 +1177,7 @@ function more() {
     `<section class="panel">${line('battery', 'battery', '后台运行', esc(data.brand), 'cyan')}${line('vpn', 'vpn', '系统 VPN 设置', '', 'purple')}
  <label class="line">${tile('lang')}<span class="grow">${tr('语言')}</span><select id="lang">${opts(Object.entries({ 'zh-CN': '简体中文', 'zh-TW': '繁體中文', en: 'English', ja: '日本語' }), locale)}</select></label></section>
  <section class="panel">${line('release', 'release', '访问发布页', 'GitHub', 'neutral')}</section>
- <small class="version">Clash Meow 0.1.18-android.10 · Meow ${esc(data.version)}<br>Android API ${esc(data.sdk)}</small>`
+ <small class="version">Clash Meow 0.1.18-android.11 · Meow ${esc(data.version)}<br>Android API ${esc(data.sdk)}</small>`
   );
 }
 function networkPage() {
@@ -1232,6 +1344,7 @@ async function loadTool(n) {
     const x = await rpc(page);
     if (n !== epoch) return;
     if (page === 'logs') {
+      if (!x.text && $('#tool').firstElementChild) return;
       logs = (logs + '\n' + (x.text || ''))
         .slice(-38000)
         .replace(/https?:\/\/\S+/gi, '[链接已隐藏]')
@@ -1276,7 +1389,7 @@ document.addEventListener('input', (e) => {
   if (e.target.id !== 'search') return;
   limit = 60;
   if (page === 'nodes') {
-    if (activeBatch) stopBatch();
+    if (activeBatch || probing.size) stopBatch();
     else clearSuggestion();
     renderNodes();
   }
@@ -1326,12 +1439,12 @@ document.addEventListener('click', async (e) => {
       case 'sort':
         sorted = !sorted;
         chromeUI();
-        renderNodes();
+        if ($('#list')) renderNodes();
         break;
       case 'layout':
         layout = layout === 'grid' ? 'list' : 'grid';
         chromeUI();
-        renderNodes();
+        if ($('#list')) $('#list').className = 'nodes ' + layout;
         break;
       case 'handoff':
         showSheet(
@@ -1382,6 +1495,8 @@ document.addEventListener('click', async (e) => {
         }
         await rpc('mode', { mode: v });
         state.mode = prefs.mode = v;
+        group = '';
+        currentProxy = '';
         draw();
         break;
       case 'paste':
@@ -1451,7 +1566,7 @@ document.addEventListener('click', async (e) => {
         break;
       case 'moreNodes':
         limit += 80;
-        renderNodes();
+        appendNodes(limit - 80);
         break;
       case 'unpick':
         chosen.delete(v);
@@ -1569,8 +1684,9 @@ document.addEventListener('keydown', (e) => {
 let statusTimer;
 function refreshStatus() {
   clearTimeout(statusTimer);
+  if (document.hidden) return;
   statusTimer = setTimeout(refreshStatus, 1000);
-  if (!data || document.hidden) return;
+  if (!data) return;
   const last = state.state,
     previousSession = state.session;
   try {
@@ -1578,7 +1694,7 @@ function refreshStatus() {
   } catch (_) {
     return;
   }
-  if (['starting', 'stopping'].includes(state.state)) {
+  if (['pending', 'starting', 'stopping'].includes(state.state)) {
     clearTimeout(statusTimer);
     statusTimer = setTimeout(refreshStatus, 125);
   }
@@ -1586,6 +1702,7 @@ function refreshStatus() {
   if (restarted) lastSample = null;
   sample();
   if (state.state !== last || restarted) {
+    viewSession = state.session;
     if (state.error) say(state.error);
     if (!isOn() || restarted) {
       currentProxy = '';
